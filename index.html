@@ -4,7 +4,7 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>Lock In | Photo Booth</title>
-        <link rel="stylesheet" href="style.css?v=20261205b" />
+        <link rel="stylesheet" href="style.css?v=20261206" />
         <!-- Config (gitignored, with fallback defaults in app.js) -->
         <script src="config.js"></script>
         <!-- Open Graph / Twitter -->
@@ -50,6 +50,10 @@
             <div class="booth-layout">
                 <div class="video-container" id="stage">
                     <video id="video" autoplay playsinline muted></video>
+                    <!-- Vintage mode only: live vignette + film grain over the graded preview -->
+                    <div class="vintage-fx" aria-hidden="true">
+                        <span class="fx-lift"></span><span class="fx-cap"></span><span class="fx-vignette"></span><span class="fx-grain"></span>
+                    </div>
                     <!-- Matches the strip's photo slot (SLOT 1350x1007), positioned by JS -->
                     <div id="cropGuide" class="crop-guide" aria-hidden="true">
                         <span class="corner tl"></span><span class="corner tr"></span>
@@ -77,6 +81,18 @@
                         <div id="boothError" class="error-text" role="alert" hidden></div>
                     </div>
                     <button id="startBtn" disabled>START SESSION</button>
+                    <div class="style-picker">
+                        <div class="segmented" role="radiogroup" aria-label="Booth style">
+                            <button type="button" class="theme-seg" role="radio" data-theme="classic" aria-checked="true">Classic</button>
+                            <button type="button" class="theme-seg" role="radio" data-theme="vintage" aria-checked="false">Vintage</button>
+                        </div>
+                        <div id="captionField" class="caption-field" inert>
+                            <div class="caption-inner">
+                                <label for="captionInput">Strip caption <span class="caption-hint">optional</span></label>
+                                <input id="captionInput" type="text" maxlength="18" placeholder="LOCK IN • STUDIO" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" />
+                            </div>
+                        </div>
+                    </div>
                     <div class="quick-controls">
                         <div class="segmented" role="radiogroup" aria-label="Countdown length">
                             <button type="button" class="seg" role="radio" data-seconds="3">3s</button>
@@ -170,6 +186,6 @@
 
         <!-- QR Code Library -->
         <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
-        <script src="app.js?v=20261205b"></script>
+        <script src="app.js?v=20261206"></script>
     </body>
 </html>

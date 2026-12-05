@@ -559,6 +559,7 @@ function preloadAllFrames() {
 
 /** Returns the cached { base, overlay } for a frame, loading it first if needed. */
 async function getFrameAssets(frame) {
+    if (frame?.vintage) return getVintageAssets();
     const slug = getFrameSlug(frame);
     const cached = fullFrameCache.get(slug);
     if (cached) {
@@ -596,6 +597,345 @@ async function getFrameThumb(frame) {
     const pair = { base, overlay };
     frameAssetCache.set(basePath, pair);
     return pair;
+}
+
+/* ===================================================================
+ * Booth styles: Classic (default, PNG frames) and Vintage (procedural
+ * matte-black strip + warm silver-gelatin grade). Vintage is applied the
+ * same way to the still export and the moving strip, so DOWNLOAD STRIP,
+ * SAVE VIDEO and the QR replay all carry the look.
+ * =================================================================== */
+
+let boothTheme = "classic";
+const VINTAGE_FRAME = { name: "Vintage", slug: "vintage", vintage: true };
+const VINTAGE_DEFAULT_CAPTION = "LOCK IN • STUDIO";
+const VINTAGE_CAPTION_MAX = 18;
+// Geometry on the 1600x4800 canvas. Photo aspect 1400/1044 ≈ SLOT's
+// 1350/1007, so the live crop guide stays accurate in both styles.
+const VINTAGE_LAYOUT = { x: 100, w: 1400, h: 1044, top: 100, gap: 36, banner: 260 };
+const VINTAGE_COLORS = {
+    ink: "#141110",
+    paper: "#efe6d4",
+    red: "#b3242c",
+    champagne: "#9c7a52",
+    espresso: "#2b221c",
+    ivory: "#f4ead6",
+};
+
+/** Photo slot rects for a frame, in pixels of a canvas `width` wide. */
+function getSlotRects(frame, width = SLOT.canvasWidth) {
+    const scale = width / SLOT.canvasWidth;
+    const rects = [];
+    if (frame?.vintage) {
+        const L = VINTAGE_LAYOUT;
+        let y = L.top;
+        for (let i = 0; i < PHOTOS_TO_KEEP; i++) {
+            rects.push({ x: L.x * scale, y: y * scale, w: L.w * scale, h: L.h * scale });
+            y += L.h + (i === 1 ? L.banner : L.gap);
+        }
+        return rects;
+    }
+    const pW = SLOT.photoWidth * scale;
+    const pH = SLOT.photoHeight * scale;
+    for (let i = 0; i < PHOTOS_TO_KEEP; i++) {
+        rects.push({
+            x: (width - pW) / 2,
+            y: SLOT.startY * scale + i * (pH + SLOT.gap * scale),
+            w: pW,
+            h: pH,
+        });
+    }
+    return rects;
+}
+
+/** Caption as printed: trimmed, max length, "<3" -> heart, empty -> booth mark. */
+function getStripCaption() {
+    const raw = document.getElementById("captionInput").value || "";
+    const clean = raw
+        .replace(/<3/g, "♥")
+        .replace(/[\u0000-\u001f\u007f]/g, "")
+        .trim()
+        .slice(0, VINTAGE_CAPTION_MAX);
+    return clean || VINTAGE_DEFAULT_CAPTION;
+}
+
+function setBoothTheme(theme) {
+    boothTheme = theme === "vintage" ? "vintage" : "classic";
+    const vintage = boothTheme === "vintage";
+    document.body.classList.toggle("theme-vintage", vintage);
+    document.querySelectorAll(".theme-seg").forEach((b) => {
+        b.setAttribute("aria-checked", String(b.dataset.theme === boothTheme));
+    });
+    const field = document.getElementById("captionField");
+    field.inert = !vintage;
+    if (vintage) ensureVintageFont();
+}
+
+document.querySelectorAll(".theme-seg").forEach((b) => {
+    b.addEventListener("click", () => setBoothTheme(b.dataset.theme));
+});
+document.querySelector(".style-picker .segmented").addEventListener("keydown", (e) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault();
+    const next = boothTheme === "classic" ? "vintage" : "classic";
+    setBoothTheme(next);
+    document.querySelector(`.theme-seg[data-theme="${next}"]`).focus();
+});
+const captionInput = document.getElementById("captionInput");
+captionInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") e.currentTarget.blur();
+});
+// Show "<3" as the heart it will print as, keeping the caret in place
+captionInput.addEventListener("input", () => {
+    if (!captionInput.value.includes("<3")) return;
+    const caret = captionInput.selectionStart;
+    const before = captionInput.value.slice(0, caret).split("<3").length - 1;
+    captionInput.value = captionInput.value.replace(/<3/g, "♥");
+    const pos = Math.max(0, caret - before);
+    captionInput.setSelectionRange(pos, pos);
+});
+
+let vintageFontReady = null;
+function ensureVintageFont() {
+    if (!vintageFontReady) {
+        vintageFontReady = document.fonts
+            ? Promise.race([document.fonts.load('600 120px "Bodoni Moda"'), sleep(3000)]).catch(() => {})
+            : Promise.resolve();
+    }
+    return vintageFontReady;
+}
+
+/* ---- Film grain: a few cached noise tiles, cycled for moving grain ---- */
+const grainTiles = [];
+function getGrainTile(seed = 0) {
+    if (!grainTiles.length) {
+        for (let t = 0; t < 4; t++) {
+            const c = document.createElement("canvas");
+            c.width = c.height = 256;
+            const g = c.getContext("2d");
+            const img = g.createImageData(256, 256);
+            for (let i = 0; i < img.data.length; i += 4) {
+                // soft, mid-centred grain (two randoms -> gentler distribution)
+                const v = 128 + (Math.random() + Math.random() - 1) * 110;
+                img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+                img.data[i + 3] = 255;
+            }
+            g.putImageData(img, 0, 0);
+            grainTiles.push(c);
+        }
+    }
+    return grainTiles[Math.abs(seed) % grainTiles.length];
+}
+
+const gradeScratch = { full: document.createElement("canvas"), small: document.createElement("canvas") };
+
+/**
+ * Warm silver-gelatin grade, applied in place to a canvas (a single photo
+ * slot). Built from 2D blend modes only — no ctx.filter — so it renders the
+ * same in Safari, and fast enough to run on every frame of the replay.
+ *   desaturate -> contrast S-curve -> bloom -> warm tone -> lifted espresso
+ *   blacks / ivory highlights -> flash vignette -> film grain
+ */
+function gradeVintage(target, seed = 0) {
+    const w = target.width;
+    const h = target.height;
+    const ctx = target.getContext("2d");
+    const C = VINTAGE_COLORS;
+    ctx.save();
+
+    // 1. monochrome
+    ctx.globalCompositeOperation = "saturation";
+    ctx.fillStyle = "#808080";
+    ctx.fillRect(0, 0, w, h);
+
+    // 2. punchy contrast: overlay the image on itself
+    const full = gradeScratch.full;
+    if (full.width !== w || full.height !== h) { full.width = w; full.height = h; }
+    const fctx = full.getContext("2d");
+    fctx.globalCompositeOperation = "copy";
+    fctx.drawImage(target, 0, 0);
+    ctx.globalCompositeOperation = "overlay";
+    ctx.globalAlpha = 0.6;
+    ctx.drawImage(full, 0, 0);
+
+    // 3. gentle highlight bloom: downscaled (= blurred) copy, screened
+    const small = gradeScratch.small;
+    const sw = Math.max(1, Math.round(w / 12));
+    const sh = Math.max(1, Math.round(h / 12));
+    if (small.width !== sw || small.height !== sh) { small.width = sw; small.height = sh; }
+    const sctx = small.getContext("2d");
+    sctx.globalCompositeOperation = "copy";
+    sctx.imageSmoothingQuality = "high";
+    sctx.drawImage(target, 0, 0, sw, sh);
+    ctx.imageSmoothingQuality = "high";
+    ctx.globalCompositeOperation = "screen";
+    ctx.globalAlpha = 0.16;
+    ctx.drawImage(small, 0, 0, w, h);
+
+    // 4. warm bronze/champagne tone (keeps luminance, adds hue)
+    ctx.globalCompositeOperation = "color";
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = C.champagne;
+    ctx.fillRect(0, 0, w, h);
+
+    // 5. lifted espresso blacks + creamy ivory highlights
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "lighten";
+    ctx.fillStyle = C.espresso;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = "darken";
+    ctx.fillStyle = C.ivory;
+    ctx.fillRect(0, 0, w, h);
+
+    // 6. direct-flash falloff
+    const vignette = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.hypot(w, h) * 0.55);
+    vignette.addColorStop(0, "rgba(255,255,255,1)");
+    vignette.addColorStop(1, "rgba(92,74,58,1)");
+    ctx.globalCompositeOperation = "multiply";
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, w, h);
+
+    // 7. fine film grain
+    const tile = getGrainTile(seed);
+    const pattern = ctx.createPattern(tile, "repeat");
+    ctx.globalCompositeOperation = "overlay";
+    ctx.globalAlpha = 0.14;
+    ctx.translate((seed * 97) % 256, (seed * 53) % 256);
+    ctx.fillStyle = pattern;
+    ctx.fillRect(-256, -256, w + 512, h + 512);
+
+    ctx.restore();
+}
+
+/** Draws text with manual tracking (canvas letterSpacing isn't in Safari);
+ *  "♥" is drawn as a vector heart in red. Returns nothing; centred at cx. */
+function drawTrackedCaption(ctx, text, cx, cy, fontSize, tracking) {
+    const heartW = fontSize * 0.78;
+    const chars = [...text];
+    const widths = chars.map((ch) => (ch === "♥" ? heartW : ctx.measureText(ch).width));
+    const total = widths.reduce((a, b) => a + b, 0) + tracking * (chars.length - 1);
+    let x = cx - total / 2;
+    chars.forEach((ch, i) => {
+        if (ch === "♥") {
+            drawHeart(ctx, x + heartW / 2, cy - fontSize * 0.07, heartW * 0.98, VINTAGE_COLORS.red);
+        } else {
+            ctx.fillText(ch, x, cy);
+        }
+        x += widths[i] + tracking;
+    });
+    return total;
+}
+
+function drawHeart(ctx, cx, cy, size, color) {
+    const s = size / 2;
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + s * 0.82);
+    ctx.bezierCurveTo(cx - s * 1.25, cy - s * 0.05, cx - s * 0.62, cy - s * 1.05, cx, cy - s * 0.38);
+    ctx.bezierCurveTo(cx + s * 0.62, cy - s * 1.05, cx + s * 1.25, cy - s * 0.05, cx, cy + s * 0.82);
+    ctx.fill();
+    ctx.restore();
+}
+
+let vintageBaseCache = { caption: null, canvas: null };
+
+/**
+ * The Vintage strip under the photos: matte-black paper with fine print
+ * texture, the editorial caption banner between shots 2 and 3, and a small
+ * date stamp in the foot. Cached per caption.
+ */
+async function getVintageAssets() {
+    const caption = getStripCaption();
+    if (vintageBaseCache.caption === caption && vintageBaseCache.canvas) {
+        return { base: vintageBaseCache.canvas, overlay: null };
+    }
+    await ensureVintageFont();
+    const W = SLOT.canvasWidth;
+    const H = SLOT.canvasHeight;
+    const C = VINTAGE_COLORS;
+    const L = VINTAGE_LAYOUT;
+    const c = document.createElement("canvas");
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext("2d");
+
+    // matte black paper with a faint warm sheen and print texture
+    const sheen = ctx.createLinearGradient(0, 0, W, H);
+    sheen.addColorStop(0, "#1a1614");
+    sheen.addColorStop(0.5, C.ink);
+    sheen.addColorStop(1, "#181412");
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    ctx.globalCompositeOperation = "overlay";
+    ctx.globalAlpha = 0.07;
+    ctx.fillStyle = ctx.createPattern(getGrainTile(1), "repeat");
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+
+    // banner between shots 2 and 3
+    const bannerTop = L.top + 2 * L.h + L.gap;
+    const cy = bannerTop + L.banner / 2;
+    ctx.fillStyle = C.paper;
+    ctx.textBaseline = "middle";
+    let fontSize = 104;
+    const tracking = () => fontSize * 0.14;
+    const measure = () => {
+        ctx.font = `600 ${fontSize}px "Bodoni Moda", Didot, "Bodoni 72", Georgia, serif`;
+        return [...caption].reduce((sum, ch) => sum + (ch === "♥" ? fontSize * 0.78 : ctx.measureText(ch).width), 0)
+            + tracking() * ([...caption].length - 1);
+    };
+    const maxText = L.w - 260;
+    while (measure() > maxText && fontSize > 48) fontSize -= 4;
+    const textW = drawTrackedCaption(ctx, caption, W / 2, cy + fontSize * 0.04, fontSize, tracking());
+
+    // hairline rules flanking the caption
+    ctx.strokeStyle = "rgba(239, 230, 212, 0.55)";
+    ctx.lineWidth = 3;
+    const gapToText = 44;
+    const left = L.x + 10;
+    const right = W - L.x - 10;
+    const textLeft = W / 2 - textW / 2 - gapToText;
+    const textRight = W / 2 + textW / 2 + gapToText;
+    if (textLeft - left > 40) {
+        ctx.beginPath();
+        ctx.moveTo(left, cy);
+        ctx.lineTo(textLeft, cy);
+        ctx.moveTo(textRight, cy);
+        ctx.lineTo(right, cy);
+        ctx.stroke();
+    }
+
+    // date stamp in the foot, like a booth print
+    const footTop = L.top + 4 * L.h + 2 * L.gap + L.banner;
+    const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    const d = new Date();
+    const stamp = `${String(d.getDate()).padStart(2, "0")} ${months[d.getMonth()]} ${d.getFullYear()}`;
+    ctx.font = `500 46px "Bodoni Moda", Didot, Georgia, serif`;
+    ctx.fillStyle = "rgba(239, 230, 212, 0.66)";
+    drawTrackedCaption(ctx, stamp, W / 2, footTop + (H - footTop) / 2, 46, 12);
+
+    vintageBaseCache = { caption, canvas: c };
+    return { base: c, overlay: null };
+}
+
+/** Cover-crops a source (image/video/canvas) into a w x h canvas. */
+function coverInto(ctx, src, srcW, srcH, w, h, mirror = false) {
+    const slotAspect = w / h;
+    let sx, sy, sw, sh;
+    if (srcW / srcH > slotAspect) {
+        sh = srcH; sw = sh * slotAspect; sx = (srcW - sw) / 2; sy = 0;
+    } else {
+        sw = srcW; sh = sw / slotAspect; sx = 0; sy = (srcH - sh) / 2;
+    }
+    ctx.save();
+    if (mirror) {
+        ctx.translate(w, 0);
+        ctx.scale(-1, 1);
+    }
+    ctx.drawImage(src, sx, sy, sw, sh, 0, 0, w, h);
+    ctx.restore();
 }
 
 /**
@@ -754,7 +1094,7 @@ video.addEventListener("loadedmetadata", updateCropGuide);
 
 /* Quick controls: countdown length + mute */
 function setQuickControlsDisabled(disabled) {
-    document.querySelectorAll(".quick-controls button").forEach((b) => (b.disabled = disabled));
+    document.querySelectorAll(".quick-controls button, .theme-seg, #captionInput").forEach((b) => (b.disabled = disabled));
 }
 
 function syncQuickControls() {
@@ -1097,6 +1437,20 @@ document.getElementById("confirmPhotosBtn").onclick = async function () {
         selectedPhotoIndices.map((i) => loadImage(capturedPhotos[i].still).finally(step))
     );
 
+    if (boothTheme === "vintage") {
+        // Vintage has one dedicated strip: skip the frame picker and print.
+        selectedFrame = VINTAGE_FRAME;
+        await ensureVintageFont();
+        doneSteps = totalSteps;
+        setProgress();
+        const minVisible = 700 - (performance.now() - shownAt);
+        if (minVisible > 0) await sleep(minVisible);
+        this.disabled = false;
+        if (token !== sessionToken) return;
+        generateFinal();
+        return;
+    }
+
     const grid = document.getElementById("frameGrid");
     grid.innerHTML = "";
 
@@ -1196,6 +1550,22 @@ async function drawToCanvas(cnv, frame, photos) {
     tCtx.fillStyle = "white";
     tCtx.fillRect(0, 0, cnv.width, cnv.height);
     if (bImg) tCtx.drawImage(bImg, 0, 0, cnv.width, cnv.height);
+
+    if (selectedFrame.vintage) {
+        // Vintage: each photo is cover-cropped into its slot, graded, placed.
+        getSlotRects(selectedFrame, cnv.width).forEach((r, i) => {
+            const img = photos[i];
+            if (!img) return;
+            const slot = document.createElement("canvas");
+            slot.width = Math.round(r.w);
+            slot.height = Math.round(r.h);
+            coverInto(slot.getContext("2d"), img, img.width, img.height, slot.width, slot.height);
+            gradeVintage(slot, i + 1);
+            tCtx.drawImage(slot, r.x, r.y, r.w, r.h);
+            slot.width = slot.height = 0;
+        });
+        return;
+    }
 
     const scale = cnv.width / SLOT.canvasWidth;
     const pW = SLOT.photoWidth * scale;
@@ -1460,23 +1830,11 @@ async function generateReplayStrip(selectedIndices, frame, token = sessionToken)
     const videoBlobs = selectedIndices.map(i => capturedPhotos[i].video);
     const videos = await Promise.all(videoBlobs.map(loadVideo));
 
-    // Calculate slot positions (same as drawToCanvas)
-    const scale = canvas.width / SLOT.canvasWidth;
-    const pW = SLOT.photoWidth * scale;
-    const pH = SLOT.photoHeight * scale;
-    const startY = SLOT.startY * scale;
-    const gap = SLOT.gap * scale;
-    const xPos = (canvas.width - pW) / 2;
-
-    const slotPositions = [];
-    for (let i = 0; i < 4; i++) {
-        slotPositions.push({
-            x: xPos,
-            y: startY + i * (pH + gap),
-            w: pW,
-            h: pH
-        });
-    }
+    // Slot positions (same geometry as drawToCanvas for this frame/style)
+    const isVintage = !!frame?.vintage;
+    const slotPositions = getSlotRects(frame, canvas.width).map((r) => ({
+        x: r.x, y: r.y, w: Math.round(r.w), h: Math.round(r.h),
+    }));
 
     // Load static photos (one-time initialization for slot canvases)
     const staticPhotos = await Promise.all(
@@ -1512,6 +1870,7 @@ async function generateReplayStrip(selectedIndices, frame, token = sessionToken)
                 sy = (staticImg.height - sh) / 2;
             }
             slotCtx.drawImage(staticImg, sx, sy, sw, sh, 0, 0, slotCanvas.width, slotCanvas.height);
+            if (isVintage) gradeVintage(slotCanvas, i + 1);
         }
         slotCanvases.push(slotCanvas);
     }
@@ -1625,6 +1984,8 @@ async function generateReplayStrip(selectedIndices, frame, token = sessionToken)
                 slotCtx.scale(-1, 1);
                 slotCtx.drawImage(video, sx, sy, sw, sh, 0, 0, slotCanvas.width, slotCanvas.height);
                 slotCtx.restore();
+                // Vintage: grade every frame; grain seed advances so it moves like film
+                if (isVintage) gradeVintage(slotCanvas, frameIdx + i);
             }
 
             // Draw the slot canvas (holds either static photo or latest valid video frame)
@@ -1977,6 +2338,10 @@ function resetSession() {
     finalizeBtn.disabled = true;
     finalizeBtn.textContent = 'FINALIZE & PRINT';
     document.getElementById('progressBar').style.width = '0%';
+
+    // style: every session starts on Classic with an empty caption
+    document.getElementById('captionInput').value = '';
+    setBoothTheme('classic');
 
     // booth stage
     hideFreezeFrame();

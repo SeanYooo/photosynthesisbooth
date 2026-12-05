@@ -1,3 +1,22 @@
+/* Bodoni Moda (variable, self-hosted): Vintage strip banner typography */
+@font-face {
+    font-family: "Bodoni Moda";
+    font-style: normal;
+    font-weight: 400 900;
+    font-display: swap;
+    src: url("assets/fonts/bodoni-moda-latin.woff2") format("woff2");
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+    font-family: "Bodoni Moda";
+    font-style: normal;
+    font-weight: 400 900;
+    font-display: swap;
+    src: url("assets/fonts/bodoni-moda-latin-ext.woff2") format("woff2");
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root {
     --bg-top: #ffffff;
     --bg-bottom: #f0fdf4;
@@ -13,6 +32,12 @@
     --danger-bg: #fef2f2;
     --danger-border: #fecaca;
     --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    /* Vintage (warm silver-gelatin) — live approximation of the canvas grade */
+    /* Fitted to gradeVintage() on a grey ramp (RMS error ~5/255); the
+       espresso lift + ivory cap layers in .vintage-fx complete the match. */
+    --vintage-grade: grayscale(1) sepia(0.4) saturate(1.4) hue-rotate(-15deg) contrast(1.3) brightness(0.95);
+    --vintage-ink: #141110;
+    --vintage-paper: #efe6d4;
 }
 
 [hidden] {
@@ -241,7 +266,7 @@ body::before {
 .curtain {
     position: absolute;
     inset: 0;
-    z-index: 5;
+    z-index: 7;
     pointer-events: none;
 }
 
@@ -294,7 +319,7 @@ body::before {
    the scrim outside it; corners are hairline brackets. */
 .crop-guide {
     position: absolute;
-    z-index: 2;
+    z-index: 5;
     pointer-events: none;
     outline: 100vmax solid rgba(6, 32, 20, 0.32);
     transition: outline-color 0.4s ease, opacity 0.4s ease;
@@ -349,7 +374,7 @@ body::before {
     position: absolute;
     left: 50%;
     bottom: 22px;
-    z-index: 4;
+    z-index: 6;
     transform: translateX(-50%);
     background: white;
     color: var(--accent);
@@ -367,6 +392,76 @@ body::before {
 @keyframes cueIn {
     from { opacity: 0; transform: translate(-50%, 8px); }
     to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+/* ---------- Vintage mode (live viewfinder) ---------- */
+#video,
+.freeze-frame {
+    transition: filter 0.35s ease;
+}
+
+.theme-vintage #video,
+.theme-vintage .freeze-frame,
+.theme-vintage .photo-choice img {
+    filter: var(--vintage-grade);
+}
+
+/* Not positioned-with-z-index itself, so each layer blends with the video
+   below (a stacking context here would isolate the blend modes). */
+.vintage-fx {
+    display: none;
+}
+
+.theme-vintage .vintage-fx {
+    display: block;
+}
+
+.vintage-fx span {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    pointer-events: none;
+}
+
+.fx-lift {
+    background: #2b221c;
+    mix-blend-mode: lighten; /* lifted espresso blacks */
+}
+
+.fx-cap {
+    background: #f4ead6;
+    mix-blend-mode: darken; /* creamy ivory highlights */
+}
+
+.fx-vignette {
+    background: radial-gradient(ellipse farthest-corner at center, #fff 38%, rgb(92, 74, 58) 100%);
+    mix-blend-mode: multiply; /* direct-flash falloff */
+}
+
+.vintage-fx .fx-grain {
+    inset: -50%;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1.6 -0.3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    mix-blend-mode: overlay;
+    opacity: 0.5;
+    animation: grain 0.6s steps(4) infinite;
+}
+
+@keyframes grain {
+    0% { transform: translate(0, 0); }
+    25% { transform: translate(-7%, 4%); }
+    50% { transform: translate(5%, -6%); }
+    75% { transform: translate(-3%, -2%); }
+    100% { transform: translate(6%, 5%); }
+}
+
+/* The scrim becomes the strip's matte-black border: a live frame preview */
+.theme-vintage .crop-guide,
+.theme-vintage .booth-running .crop-guide {
+    outline-color: rgba(20, 17, 16, 0.86);
+}
+
+.theme-vintage .crop-guide .corner {
+    border-color: rgba(239, 230, 212, 0.85);
 }
 
 /* Replay preview videos should NOT be mirrored - they show the final composited strip */
@@ -582,6 +677,140 @@ body::before {
 
 .quick-controls .icon-btn:disabled {
     background: white;
+}
+
+/* Booth style picker (Classic / Vintage) + optional Vintage caption */
+.style-picker {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    max-width: 320px;
+}
+
+.style-picker .segmented {
+    display: flex;
+    width: 100%;
+}
+
+.style-picker .theme-seg {
+    flex: 1;
+    width: auto;
+    max-width: none;
+    padding: 11px 16px;
+    background: transparent;
+    color: var(--muted);
+    box-shadow: none;
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+}
+
+.style-picker .theme-seg:hover:not(:disabled) {
+    background: #f0fdf4;
+    color: var(--accent);
+    transform: none;
+    box-shadow: none;
+}
+
+.style-picker .theme-seg:active:not(:disabled) {
+    transform: scale(0.98);
+}
+
+.style-picker .theme-seg[aria-checked="true"],
+.style-picker .theme-seg[aria-checked="true"]:hover:not(:disabled) {
+    background: var(--accent);
+    color: white;
+}
+
+.style-picker .theme-seg[data-theme="vintage"][aria-checked="true"],
+.style-picker .theme-seg[data-theme="vintage"][aria-checked="true"]:hover:not(:disabled) {
+    background: var(--vintage-ink);
+    color: var(--vintage-paper);
+}
+
+.style-picker .theme-seg:disabled {
+    background: transparent;
+    color: #a3b3ab;
+    cursor: not-allowed;
+}
+
+.style-picker .theme-seg[aria-checked="true"]:disabled {
+    background: #cbd5e1;
+    color: white;
+}
+
+/* Reveal without a height animation: grid row 0fr -> 1fr */
+.caption-field {
+    display: grid;
+    grid-template-rows: 0fr;
+    width: 100%;
+    opacity: 0;
+    transition:
+        grid-template-rows 0.3s var(--ease-out),
+        opacity 0.2s ease;
+}
+
+.theme-vintage .caption-field {
+    grid-template-rows: 1fr;
+    opacity: 1;
+}
+
+.caption-inner {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.caption-inner label {
+    margin-top: 14px;
+    padding: 0 18px;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+.caption-hint {
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    text-transform: none;
+    color: var(--muted);
+    opacity: 0.8;
+}
+
+.caption-inner input {
+    width: 100%;
+    padding: 13px 20px;
+    border-radius: 99px;
+    border: 2px solid var(--vintage-ink);
+    background: white;
+    color: var(--vintage-ink);
+    font-family: "Bodoni Moda", Georgia, serif;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-align: center;
+    user-select: text;
+    caret-color: var(--vintage-ink);
+    outline: none;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.caption-inner input::placeholder {
+    color: #6f665d;
+    opacity: 1;
+}
+
+.caption-inner input:focus-visible {
+    box-shadow: 0 0 0 4px rgba(20, 17, 16, 0.15);
+}
+
+.caption-inner input:disabled {
+    border-color: #cbd5e1;
+    color: #94a3b8;
 }
 
 .icon-sound {
@@ -1257,6 +1486,10 @@ button.is-loading::after {
 }
 
 @media (prefers-reduced-motion: reduce) {
+    .vintage-fx .fx-grain {
+        animation: none;
+    }
+
     *,
     *::before,
     *::after {
