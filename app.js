@@ -29,16 +29,30 @@ const SLOT = {
 };
 
 // Live Motion Replay constants
-const COUNTDOWN_SECONDS = 10;
+const COUNTDOWN_OPTIONS = [3, 5, 10];
+const DEFAULT_COUNTDOWN_SECONDS = 5;
+const GET_READY_MS = 1500; // "Get ready · Snap N" pause before each countdown
+const FREEZE_FRAME_MS = 800; // review of the shot just taken
 const VIDEO_BUFFER_SECONDS = 4;
 const VIDEO_FPS = 30;
 const REPLAY_DURATION_SECONDS = 4;
-const REPLAY_TOTAL_FRAMES = REPLAY_DURATION_SECONDS * VIDEO_FPS; // 120 frames
 
-// Video MIME type preference: MP4 (H.264) for iOS Safari, fallback to WebM (VP9)
-const VIDEO_MIME = MediaRecorder.isTypeSupported('video/mp4;codecs=avc1.42E01E')
-    ? 'video/mp4;codecs=avc1.42E01E'
-    : 'video/webm;codecs=vp9';
+// Video MIME type preference: MP4 (H.264) for iOS Safari, fallback to WebM.
+// Guarded so browsers without MediaRecorder still get the still-photo booth.
+const HAS_RECORDER = typeof MediaRecorder !== 'undefined';
+const VIDEO_MIME = (() => {
+    if (!HAS_RECORDER) return '';
+    const candidates = ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp9', 'video/webm'];
+    return candidates.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+})();
+const VIDEO_EXT = VIDEO_MIME.startsWith('video/mp4') ? 'mp4' : 'webm';
+const UPLOAD_TIMEOUT_MS = 60000;
+const PUBLIC_BOOTH_URL = 'https://seanyooo.github.io/photosynthesisbooth/';
+const BOOTH_URL = window.location.protocol.startsWith('http')
+    ? `${window.location.origin}${window.location.pathname}`
+    : PUBLIC_BOOTH_URL;
+// Cloudinary public IDs are what the short QR link (?r=<id>) carries
+const PUBLIC_ID_PATTERN = /^[A-Za-z0-9_\-]+(\/[A-Za-z0-9_\-]+)*$/;
 
 // Cloudinary config (fallback defaults; overridden by config.js if present)
 // These are defined as constants but the actual values used at runtime come from
@@ -93,7 +107,7 @@ const PHOTOS_PER_SESSION = 6;
 const PHOTOS_TO_KEEP = 4;
 const FRAME_SELECTION_SECONDS = 60;
 
-let capturedPhotos = []; // Array of { still: url, video: blob, videoUrl: objectUrl }
+let capturedPhotos = []; // Array of { still: url, video: blob|null }
 let selectedPhotoIndices = [];
 let selectedFrame = null;
 let cameraStream = null;
@@ -103,19 +117,25 @@ let createdObjectUrls = [];
 // Live Motion Replay state
 let mediaRecorder = null;
 let videoChunks = [];
-let videoStartTime = 0;
-let countdownInterval = null;
-let countdownStartTime = 0;
+let countdownCancel = null;
+let recordStartTimer = null;
+let sessionRunning = false;
+let finalizing = false;
+// Bumped by resetSession(); long-running async work (burst, replay render,
+// upload) checks it and bails out if a new session has started.
+let sessionToken = 0;
+let uploadController = null;
 
 // Replay state for mobile view
 let replayVideoBlob = null;
 let replayCloudinaryUrl = null;
 
-// Cache of loaded frame images, keyed by slug: slug -> { base, overlay }.
-// Populated once by preloadAllFrames() on startup; getFrameAssets() falls
-// back to loading on-demand if a frame is ever requested before that
-// finishes (defensive — shouldn't normally happen).
+// Frame preview thumbs, keyed by thumb path -> { base, overlay } (small; kept).
 const frameAssetCache = new Map();
+// Full-size 1600x4800 frame PNGs decode to ~30 MB each, so only the most
+// recently used frames are kept — back-to-back sessions must not accumulate them.
+const fullFrameCache = new Map();
+const FULL_FRAME_CACHE_LIMIT = 2;
 
 const video = document.getElementById("video");
 const canvas = document.getElementById("canvas");
@@ -124,6 +144,131 @@ const captureCtx = captureCanvas.getContext("2d");
 
 if (window.location.protocol === "file:") {
     console.warn("Opening index.html directly from disk is not supported for camera-based features.");
+    document.getElementById("localFileWarning").hidden = false;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** localStorage that never throws (Safari private mode, blocked storage). */
+const prefs = {
+    get(key, fallback) {
+        try {
+            const v = localStorage.getItem(`lockin.${key}`);
+            return v === null ? fallback : v;
+        } catch (_) {
+            return fallback;
+        }
+    },
+    set(key, value) {
+        try { localStorage.setItem(`lockin.${key}`, String(value)); } catch (_) { /* ignore */ }
+    },
+};
+
+let countdownSeconds = (() => {
+    const v = Number(prefs.get("countdown", DEFAULT_COUNTDOWN_SECONDS));
+    return COUNTDOWN_OPTIONS.includes(v) ? v : DEFAULT_COUNTDOWN_SECONDS;
+})();
+
+/**
+ * Synthesised booth sounds (no audio files): countdown ticks and a
+ * two-blade mechanical shutter. Unlocked on the first user gesture.
+ */
+const boothAudio = (() => {
+    let ctx = null;
+    let noise = null;
+    let muted = prefs.get("muted", "0") === "1";
+
+    function ensure() {
+        if (!ctx) {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) return null;
+            ctx = new AC();
+            noise = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.2), ctx.sampleRate);
+            const data = noise.getChannelData(0);
+            for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+        }
+        if (ctx.state === "suspended") ctx.resume().catch(() => {});
+        return ctx;
+    }
+
+    function blip(freq, duration, level) {
+        const c = ensure();
+        if (!c || muted) return;
+        const t = c.currentTime;
+        const osc = c.createOscillator();
+        const gain = c.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(level, t + 0.004);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+        osc.connect(gain).connect(c.destination);
+        osc.start(t);
+        osc.stop(t + duration + 0.02);
+    }
+
+    function click(at, level, freq) {
+        const src = ctx.createBufferSource();
+        src.buffer = noise;
+        const band = ctx.createBiquadFilter();
+        band.type = "bandpass";
+        band.frequency.value = freq;
+        band.Q.value = 0.9;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(level, at);
+        gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.045);
+        src.connect(band).connect(gain).connect(ctx.destination);
+        src.start(at);
+        src.stop(at + 0.06);
+    }
+
+    return {
+        unlock: ensure,
+        get muted() { return muted; },
+        setMuted(value) {
+            muted = value;
+            prefs.set("muted", value ? "1" : "0");
+        },
+        tick(isFinal) {
+            blip(isFinal ? 1320 : 880, isFinal ? 0.12 : 0.07, isFinal ? 0.22 : 0.12);
+        },
+        shutter() {
+            const c = ensure();
+            if (!c || muted) return;
+            const t = c.currentTime + 0.005;
+            click(t, 0.9, 3200); // first curtain
+            click(t + 0.075, 0.6, 2200); // second curtain
+            // low body thump
+            const osc = c.createOscillator();
+            const gain = c.createGain();
+            osc.frequency.setValueAtTime(160, t);
+            osc.frequency.exponentialRampToValueAtTime(60, t + 0.08);
+            gain.gain.setValueAtTime(0.25, t);
+            gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+            osc.connect(gain).connect(c.destination);
+            osc.start(t);
+            osc.stop(t + 0.1);
+        },
+    };
+})();
+
+/**
+ * Same Cloudinary video, delivered with Content-Disposition: attachment so
+ * opening it downloads a real file named lock-in-replay.mp4. Non-Cloudinary
+ * URLs are returned unchanged.
+ */
+function cloudinaryAttachmentUrl(url) {
+    if (!/^https:\/\/res\.cloudinary\.com\/[^/]+\/video\/upload\//.test(url)) return url;
+    if (url.includes('/video/upload/f_mp4,q_auto/')) {
+        return url.replace('/video/upload/f_mp4,q_auto/', '/video/upload/f_mp4,q_auto,fl_attachment:lock-in-replay/');
+    }
+    return url.replace('/video/upload/', '/video/upload/fl_attachment:lock-in-replay/');
+}
+
+/** Cloudinary delivery URL for a public ID (MP4, auto quality). */
+function replayUrlFromPublicId(publicId) {
+    const cloudName = window.CLOUDINARY_CLOUD_NAME || CLOUDINARY_CLOUD_NAME;
+    return `https://res.cloudinary.com/${cloudName}/video/upload/f_mp4,q_auto/${publicId}.mp4`;
 }
 
 /**
@@ -132,6 +277,13 @@ if (window.location.protocol === "file:") {
  */
 (function initMobileReplayOnLoad() {
     const params = new URLSearchParams(window.location.search);
+    const shortId = params.get('r');
+    if (shortId !== null) {
+        showScreen('replayScreen');
+        // Invalid IDs fall through to setupMobileReplayView's "broken link" state
+        setupMobileReplayView(PUBLIC_ID_PATTERN.test(shortId) ? replayUrlFromPublicId(shortId) : '');
+        return;
+    }
     const replayUrl = params.get('replay');
     if (replayUrl) {
         // Show the dedicated replay screen
@@ -143,7 +295,7 @@ if (window.location.protocol === "file:") {
 
 function goToBooth() {
     // Clear replay parameter and reload to start fresh booth session
-    window.location.href = 'https://seanyooo.github.io/photosynthesisbooth/';
+    window.location.href = BOOTH_URL;
 }
 
 function setupMobileReplayView(videoUrl) {
@@ -151,12 +303,29 @@ function setupMobileReplayView(videoUrl) {
     const downloadBtn = document.getElementById('downloadReplayBtn');
     const directLink = document.getElementById('replayDirectLink');
     const errorDiv = document.getElementById('replayError');
+    const loadingEl = document.getElementById('replayLoading');
+
+    // Only accept http(s) video URLs from the query string
+    let safeUrl = null;
+    try {
+        const parsed = new URL(videoUrl);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') safeUrl = parsed.href;
+    } catch (_) { /* invalid */ }
+    if (!safeUrl) {
+        loadingEl.hidden = true;
+        downloadBtn.disabled = true;
+        directLink.hidden = true;
+        errorDiv.textContent = 'This replay link looks broken. Ask for a new QR code at the booth.';
+        errorDiv.hidden = false;
+        return;
+    }
+    videoUrl = safeUrl;
 
     // Set up video
     replayVideo.src = videoUrl;
 
     replayVideo.onloadeddata = () => {
-        // Video loaded successfully
+        loadingEl.hidden = true;
         replayVideo.play().catch(() => {
             // Autoplay may be blocked, controls are available
             console.log('Autoplay prevented, user can tap play');
@@ -164,45 +333,60 @@ function setupMobileReplayView(videoUrl) {
     };
 
     replayVideo.onerror = () => {
-        errorDiv.textContent = 'Failed to load video. The link may have expired or be invalid.';
-        errorDiv.style.display = 'block';
+        loadingEl.hidden = true;
+        errorDiv.textContent = "We couldn't load this video. The link may have expired. Try the raw video link below, or ask for a new QR code.";
+        errorDiv.hidden = false;
     };
 
-    // Download button - fetches video and triggers download
-    downloadBtn.onclick = async () => {
+    // Download. Two mobile-safe paths, both started synchronously inside the
+    // tap (mobile browsers block downloads/share sheets that start after an
+    // await or that use a blob URL revoked too early):
+    //  1. Phones with the Web Share API: share the prefetched file, so iOS
+    //     offers "Save Video" (to Photos) and Android offers its save targets.
+    //  2. Everywhere else, or if sharing isn't possible: open Cloudinary's
+    //     fl_attachment URL, which the server sends as a real file download
+    //     (Content-Disposition: attachment) — no blob needed.
+    const attachmentUrl = cloudinaryAttachmentUrl(videoUrl);
+    const isTouchDevice = window.matchMedia?.('(pointer: coarse)').matches;
+    let videoFile = null;
+    if (isTouchDevice && navigator.canShare) {
+        // Prefetch (~1 MB) so the share sheet can open instantly on tap.
+        fetchWithTimeout(videoUrl, {}, UPLOAD_TIMEOUT_MS)
+            .then((r) => (r.ok ? r.blob() : null))
+            .then((blob) => {
+                if (!blob) return;
+                const file = new File([blob], 'lock-in-replay.mp4', { type: 'video/mp4' });
+                if (navigator.canShare({ files: [file] })) videoFile = file;
+            })
+            .catch(() => { /* fall back to the attachment download */ });
+    }
+
+    const resetDownloadBtn = (text, ms) => {
+        downloadBtn.textContent = text;
+        setTimeout(() => {
+            downloadBtn.disabled = false;
+            downloadBtn.textContent = 'DOWNLOAD VIDEO';
+        }, ms);
+    };
+
+    downloadBtn.onclick = () => {
         downloadBtn.disabled = true;
-        downloadBtn.textContent = 'DOWNLOADING...';
-
-        try {
-            const response = await fetch(videoUrl);
-            if (!response.ok) throw new Error('Failed to fetch video');
-
-            const blob = await response.blob();
-            const url = URL.createObjectURL(blob);
-
-            // Try programmatic download
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = 'photosynthesis-booth-replay.mp4';
-            a.style.display = 'none';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-
-            downloadBtn.textContent = 'DOWNLOADED!';
-            setTimeout(() => {
-                downloadBtn.disabled = false;
-                downloadBtn.textContent = 'DOWNLOAD VIDEO';
-            }, 2000);
-        } catch (err) {
-            console.error('Download failed:', err);
-            downloadBtn.textContent = 'ERROR - TRY AGAIN';
-            setTimeout(() => {
-                downloadBtn.disabled = false;
-                downloadBtn.textContent = 'DOWNLOAD VIDEO';
-            }, 3000);
+        if (videoFile) {
+            navigator.share({ files: [videoFile], title: 'Lock In replay' })
+                .then(() => resetDownloadBtn('SAVED!', 2000))
+                .catch((err) => {
+                    if (err?.name === 'AbortError') {
+                        resetDownloadBtn('DOWNLOAD VIDEO', 0); // guest closed the sheet
+                    } else {
+                        console.warn('Share failed, using direct download', err);
+                        triggerDownload(attachmentUrl, 'lock-in-replay.mp4');
+                        resetDownloadBtn('DOWNLOADING...', 2500);
+                    }
+                });
+            return;
         }
+        triggerDownload(attachmentUrl, 'lock-in-replay.mp4');
+        resetDownloadBtn('DOWNLOADING...', 2500);
     };
 
     // Direct link fallback
@@ -241,33 +425,82 @@ async function capturePhotoSource() {
         }
     }
 
-    captureCanvas.width = video.videoWidth || 640;
-    captureCanvas.height = video.videoHeight || 480;
+    if (!video.videoWidth) throw new Error("Camera has no frame to capture");
+    captureCanvas.width = video.videoWidth;
+    captureCanvas.height = video.videoHeight;
     captureCtx.save();
     captureCtx.translate(captureCanvas.width, 0);
     captureCtx.scale(-1, 1);
     captureCtx.drawImage(video, 0, 0);
     captureCtx.restore();
-    return captureCanvas.toDataURL("image/png", 1.0);
+    // Blob + object URL instead of a multi-MB base64 data URL string
+    const blob = await new Promise((resolve) => captureCanvas.toBlob(resolve, "image/jpeg", 0.95));
+    if (!blob) return captureCanvas.toDataURL("image/jpeg", 0.95);
+    const objectUrl = URL.createObjectURL(blob);
+    createdObjectUrls.push(objectUrl);
+    return objectUrl;
 }
 
-function showCameraError(message) {
-    const el = document.getElementById("cameraError");
+/** Maps getUserMedia failures to a message that names the problem and the fix. */
+function describeCameraError(err) {
+    const name = err?.name || "";
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        return {
+            title: "Camera needs a secure page",
+            body: "Open the booth over HTTPS or from localhost, then try again.",
+        };
+    }
+    if (name === "NotAllowedError" || name === "SecurityError") {
+        return {
+            title: "Camera access is blocked",
+            body: "Allow camera access from the icon in your browser's address bar, then tap Try Again.",
+        };
+    }
+    if (name === "NotFoundError" || name === "OverconstrainedError") {
+        return {
+            title: "No camera found",
+            body: "Plug in or enable a camera, then tap Try Again.",
+        };
+    }
+    if (name === "NotReadableError" || name === "AbortError") {
+        return {
+            title: "Camera is busy",
+            body: "Another app or tab is using the camera. Close it, then tap Try Again.",
+        };
+    }
+    return {
+        title: "Couldn't start the camera",
+        body: "Check your camera connection and permissions, then tap Try Again.",
+    };
+}
+
+function showCameraError({ title, body }) {
+    document.getElementById("initStatus").hidden = true;
+    document.getElementById("cameraErrorTitle").textContent = title;
+    document.getElementById("cameraErrorBody").textContent = body;
+    document.getElementById("cameraError").hidden = false;
+}
+
+function showBoothError(message) {
+    const el = document.getElementById("boothError");
     el.textContent = message;
-    el.style.display = "block";
+    el.hidden = !message;
 }
 
 function startFrameSelectionTimer() {
     let timeLeft = FRAME_SELECTION_SECONDS;
     const timerEl = document.getElementById("frameTimer");
     timerEl.innerText = `${timeLeft}s`;
+    timerEl.classList.remove("urgent");
 
     if (frameSelectionInterval) clearInterval(frameSelectionInterval);
     frameSelectionInterval = setInterval(() => {
         timeLeft--;
         timerEl.innerText = `${timeLeft}s`;
+        timerEl.classList.toggle("urgent", timeLeft <= 10);
         if (timeLeft <= 0) {
             clearInterval(frameSelectionInterval);
+            frameSelectionInterval = null;
             if (!selectedFrame) selectedFrame = FRAMES[0];
             generateFinal();
         }
@@ -312,7 +545,10 @@ async function loadFrameAssets(frame) {
     }
 
     const assets = { base, overlay };
-    frameAssetCache.set(slug, assets);
+    fullFrameCache.set(slug, assets);
+    while (fullFrameCache.size > FULL_FRAME_CACHE_LIMIT) {
+        fullFrameCache.delete(fullFrameCache.keys().next().value);
+    }
     return assets;
 }
 
@@ -324,10 +560,14 @@ function preloadAllFrames() {
 /** Returns the cached { base, overlay } for a frame, loading it first if needed. */
 async function getFrameAssets(frame) {
     const slug = getFrameSlug(frame);
-    if (!frameAssetCache.has(slug)) {
-        await loadFrameAssets(frame);
+    const cached = fullFrameCache.get(slug);
+    if (cached) {
+        // refresh LRU position
+        fullFrameCache.delete(slug);
+        fullFrameCache.set(slug, cached);
+        return cached;
     }
-    return frameAssetCache.get(slug);
+    return loadFrameAssets(frame);
 }
 
 /**
@@ -340,8 +580,7 @@ async function getFrameThumb(frame) {
     const basePath = `${FRAME_THUMB_DIR}${slug}.webp`;
     const overlayPath = `${FRAME_THUMB_DIR}${slug}-overlay.webp`;
     if (frameAssetCache.has(basePath)) return frameAssetCache.get(basePath);
-    let base = await loadImage(basePath);
-    let overlay = await loadImage(overlayPath);
+    let [base, overlay] = await Promise.all([loadImage(basePath), loadImage(overlayPath)]);
     if (!base) {
         // fallback: build thumbs from the full assets
         const full = await getFrameAssets(frame);
@@ -360,33 +599,200 @@ async function getFrameThumb(frame) {
 }
 
 /**
- * Kicks off the booth: request camera access, then move to the ready screen.
- * Frame previews are loaded lazily at frame selection time from
- * frames/thumbs/*.webp, and the full-size base/overlay only when the user
- * picks a frame. Triggered by a user gesture (the home screen button),
- * which getUserMedia requires.
+ * Kicks off the booth: request camera access, then open the camera stage.
+ * The stage shows immediately with the shutter curtain closed; the curtain
+ * parts on the first real frame, so there is no black flash or layout shift.
+ * Triggered by a user gesture (getUserMedia + AudioContext both need one).
  */
 async function beginSetup() {
-    showScreen("initScreen");
+    boothAudio.unlock();
+    document.getElementById("initStatus").hidden = false;
+    document.getElementById("cameraError").hidden = true;
+    const curtain = document.getElementById("curtain");
+    const startBtn = document.getElementById("startBtn");
+
+    if (isCameraLive()) {
+        openStage();
+        return;
+    }
+
+    curtain.classList.remove("open");
+    startBtn.disabled = true;
+    setStageCue("");
+    showScreen("booth");
+    stopCamera();
 
     try {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error("getUserMedia unavailable");
         cameraStream = await navigator.mediaDevices.getUserMedia({
-            video: { width: 1920, height: 1080 },
+            audio: false,
+            video: {
+                width: { ideal: 1920 },
+                height: { ideal: 1080 },
+                aspectRatio: { ideal: 16 / 9 },
+                frameRate: { ideal: 30 },
+                facingMode: "user",
+            },
         });
         video.srcObject = cameraStream;
-        setTimeout(() => showScreen("readyPrompt"), 1000);
+        await Promise.race([
+            new Promise((resolve) => {
+                if (video.readyState >= 2) return resolve();
+                video.addEventListener("loadeddata", resolve, { once: true });
+            }),
+            sleep(4000),
+        ]);
+        await video.play().catch(() => {});
+        cameraStream.getVideoTracks()[0]?.addEventListener("ended", () => {
+            if (sessionRunning) showBoothError("The camera disconnected. Reconnect it, then tap New Session.");
+        });
+        openStage();
     } catch (err) {
         console.error("Setup error", err);
-        showCameraError(
-            "Couldn't access your camera. Please allow camera permissions and reload the page."
-        );
+        stopCamera();
+        showCameraError(describeCameraError(err));
         showScreen("initScreen");
     }
 }
 
-function startBooth() {
-    showScreen("booth");
+function isCameraLive() {
+    const track = cameraStream?.getVideoTracks?.()[0];
+    return !!track && track.readyState === "live";
 }
+
+/** Shows the live stage in its idle/ready state. */
+function openStage() {
+    showScreen("booth");
+    updateCropGuide();
+    // next frame so the curtain transition runs after the screen is laid out
+    requestAnimationFrame(() => document.getElementById("curtain").classList.add("open"));
+    resetBoothPanel();
+    document.getElementById("startBtn").disabled = false;
+    setStageCue("Center yourself in the frame");
+}
+
+function resetBoothPanel() {
+    const timerEl = document.getElementById("timer");
+    timerEl.classList.remove("timer-success", "tick");
+    timerEl.textContent = String(countdownSeconds);
+    setRing(1);
+    document.getElementById("label").textContent = "READY";
+    renderPips(-1);
+    showBoothError("");
+    const startBtn = document.getElementById("startBtn");
+    startBtn.textContent = "START SESSION";
+    document.getElementById("stage").classList.remove("booth-running");
+    setQuickControlsDisabled(false);
+}
+
+function setStageCue(text) {
+    const cue = document.getElementById("stageCue");
+    cue.hidden = !text;
+    if (text && cue.textContent !== text) {
+        cue.textContent = text;
+        // restart the entrance so each new cue reads as a new beat
+        cue.style.animation = "none";
+        void cue.offsetWidth;
+        cue.style.animation = "";
+    }
+}
+
+/** Pips: index < current are done, current is active. -1 = idle. */
+function renderPips(current) {
+    const wrap = document.getElementById("shotPips");
+    if (wrap.children.length !== PHOTOS_PER_SESSION) {
+        wrap.innerHTML = "";
+        for (let i = 0; i < PHOTOS_PER_SESSION; i++) wrap.appendChild(document.createElement("span"));
+    }
+    [...wrap.children].forEach((pip, i) => {
+        pip.classList.toggle("done", i < current || (current === -2));
+        pip.classList.toggle("current", i === current);
+    });
+}
+
+const RING_CIRCUMFERENCE = 2 * Math.PI * 54;
+/** fraction 1 = full ring, 0 = empty. */
+function setRing(fraction, isFinal = false) {
+    const ring = document.getElementById("ringProgress");
+    ring.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, fraction))));
+    ring.classList.toggle("final", isFinal);
+}
+
+/**
+ * Positions the crop guide over the exact region of the live preview that
+ * ends up in a strip slot: the capture is center-cropped to the slot aspect
+ * (SLOT.photoWidth / SLOT.photoHeight), and the preview is object-fit: cover.
+ */
+function updateCropGuide() {
+    const stage = document.getElementById("stage");
+    const guide = document.getElementById("cropGuide");
+    const cw = stage.clientWidth;
+    const ch = stage.clientHeight;
+    if (!cw || !ch) return;
+    const vw = video.videoWidth || 16;
+    const vh = video.videoHeight || 9;
+    const slotAspect = SLOT.photoWidth / SLOT.photoHeight;
+    const scale = Math.max(cw / vw, ch / vh);
+    let sw = vw, sh = vh;
+    if (vw / vh > slotAspect) sw = vh * slotAspect;
+    else sh = vw / slotAspect;
+    const gw = Math.min(cw, sw * scale);
+    const gh = Math.min(ch, sh * scale);
+    Object.assign(guide.style, {
+        width: `${gw}px`,
+        height: `${gh}px`,
+        left: `${(cw - gw) / 2}px`,
+        top: `${(ch - gh) / 2}px`,
+    });
+    guide.classList.add("ready");
+}
+
+if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(updateCropGuide).observe(document.getElementById("stage"));
+}
+video.addEventListener("loadedmetadata", updateCropGuide);
+
+/* Quick controls: countdown length + mute */
+function setQuickControlsDisabled(disabled) {
+    document.querySelectorAll(".quick-controls button").forEach((b) => (b.disabled = disabled));
+}
+
+function syncQuickControls() {
+    document.querySelectorAll(".seg").forEach((b) => {
+        b.setAttribute("aria-checked", String(Number(b.dataset.seconds) === countdownSeconds));
+    });
+    const mute = document.getElementById("muteBtn");
+    mute.setAttribute("aria-pressed", String(boothAudio.muted));
+    const label = boothAudio.muted ? "Unmute booth sounds" : "Mute booth sounds";
+    mute.setAttribute("aria-label", label);
+    mute.title = label;
+}
+
+document.querySelectorAll(".seg").forEach((b) => {
+    b.addEventListener("click", () => {
+        countdownSeconds = Number(b.dataset.seconds);
+        prefs.set("countdown", countdownSeconds);
+        syncQuickControls();
+        if (!sessionRunning) document.getElementById("timer").textContent = String(countdownSeconds);
+    });
+});
+document.querySelector(".segmented").addEventListener("keydown", (e) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault();
+    const idx = COUNTDOWN_OPTIONS.indexOf(countdownSeconds);
+    const dir = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 1;
+    const next = COUNTDOWN_OPTIONS[(idx + dir + COUNTDOWN_OPTIONS.length) % COUNTDOWN_OPTIONS.length];
+    const btn = document.querySelector(`.seg[data-seconds="${next}"]`);
+    btn.click();
+    btn.focus();
+});
+document.getElementById("muteBtn").addEventListener("click", () => {
+    boothAudio.setMuted(!boothAudio.muted);
+    syncQuickControls();
+    if (!boothAudio.muted) boothAudio.tick(false); // audible confirmation
+});
+syncQuickControls();
+renderPips(-1);
 
 function triggerFlash() {
     const flash = document.getElementById("flash");
@@ -401,67 +807,145 @@ function triggerFlash() {
     });
 }
 
+/** Paints the current (mirrored) preview frame into the freeze-frame layer. */
+function showFreezeFrame() {
+    const freeze = document.getElementById("freezeFrame");
+    if (!video.videoWidth) return;
+    freeze.width = video.videoWidth;
+    freeze.height = video.videoHeight;
+    const ctx = freeze.getContext("2d");
+    ctx.save();
+    ctx.translate(freeze.width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, 0, 0);
+    ctx.restore();
+    freeze.classList.add("show");
+}
+
+function hideFreezeFrame() {
+    document.getElementById("freezeFrame").classList.remove("show");
+}
+
 document.getElementById("startBtn").onclick = async function () {
+    if (sessionRunning) return;
+    if (!isCameraLive()) {
+        showBoothError("The camera isn't running. Tap New Session or reload to reconnect it.");
+        return;
+    }
+    boothAudio.unlock();
+    sessionRunning = true;
+    const token = sessionToken;
     this.disabled = true;
+    setQuickControlsDisabled(true);
+    showBoothError("");
+    document.getElementById("stage").classList.add("booth-running");
     const timerEl = document.getElementById("timer");
     const labelEl = document.getElementById("label");
+    const seconds = countdownSeconds;
 
-    for (let i = 0; i < PHOTOS_PER_SESSION; i++) {
-        labelEl.innerText = `SNAP ${i + 1} / ${PHOTOS_PER_SESSION}`;
+    try {
+        for (let i = capturedPhotos.length; i < PHOTOS_PER_SESSION; i++) {
+            if (token !== sessionToken) return;
+            labelEl.textContent = `SNAP ${i + 1} / ${PHOTOS_PER_SESSION}`;
+            renderPips(i);
+            timerEl.classList.remove("timer-success");
+            timerEl.textContent = String(seconds);
+            setRing(1);
 
-        // Start video recording for this shot
-        await startVideoRecording();
+            // The replay clip must cover the VIDEO_BUFFER_SECONDS before the
+            // shutter. Schedule the recorder start relative to the get-ready
+            // pause + countdown, so even a 3s countdown yields a full clip
+            // (recording then begins during the get-ready pause).
+            const leadMs = GET_READY_MS + seconds * 1000;
+            const recordAtMs = Math.max(0, leadMs - VIDEO_BUFFER_SECONDS * 1000);
+            recordStartTimer = setTimeout(() => {
+                recordStartTimer = null;
+                startVideoRecording();
+            }, recordAtMs);
 
-        // 10-second countdown with smooth timer updates
-        await runCountdown(COUNTDOWN_SECONDS, timerEl);
+            setStageCue(`Get ready · Snap ${i + 1}`);
+            await sleep(GET_READY_MS);
+            if (token !== sessionToken) return;
+            setStageCue("");
 
-        // At 0s: trigger flash, capture still photo, finalize video
-        triggerFlash();
+            await runCountdown(seconds, timerEl);
+            if (token !== sessionToken) return;
+            if (recordStartTimer) { // safety: never skip the recorder
+                clearTimeout(recordStartTimer);
+                recordStartTimer = null;
+                startVideoRecording();
+            }
 
-        timerEl.classList.add("timer-success");
-        timerEl.innerText = "LIGHT CAPTURED! ✨";
+            // Shutter: freeze-frame first (exact moment), then flash + sound
+            showFreezeFrame();
+            triggerFlash();
+            boothAudio.shutter();
+            timerEl.classList.add("timer-success");
+            timerEl.textContent = "LIGHT CAPTURED! ✨";
+            setRing(0);
 
-        const photoSource = await capturePhotoSource();
-        const videoBlob = await stopVideoRecording();
+            let photoSource;
+            try {
+                photoSource = await capturePhotoSource();
+            } catch (err) {
+                // One quick retry before giving up on this shot
+                console.warn("Capture failed, retrying", err);
+                await sleep(150);
+                photoSource = await capturePhotoSource();
+            }
+            const videoBlob = await stopVideoRecording();
+            if (token !== sessionToken) return;
 
-        capturedPhotos.push({
-            still: photoSource,
-            video: videoBlob,
-            videoUrl: videoBlob ? URL.createObjectURL(videoBlob) : null
-        });
-        if (videoBlob) createdObjectUrls.push(capturedPhotos[capturedPhotos.length - 1].videoUrl);
+            capturedPhotos.push({ still: photoSource, video: videoBlob });
+            renderPips(i + 1);
 
-        await new Promise((r) => setTimeout(r, 800));
+            await sleep(FREEZE_FRAME_MS);
+            hideFreezeFrame();
+        }
+    } catch (err) {
+        console.error("Burst failed", err);
+        if (countdownCancel) countdownCancel();
+        if (recordStartTimer) clearTimeout(recordStartTimer);
+        recordStartTimer = null;
+        await stopVideoRecording();
+        hideFreezeFrame();
+        setStageCue("");
+        timerEl.classList.remove("timer-success");
+        timerEl.textContent = String(seconds);
+        setRing(1);
+        labelEl.textContent = `PAUSED · ${capturedPhotos.length} / ${PHOTOS_PER_SESSION}`;
+        showBoothError("A shot didn't capture. Check the camera, then tap Resume to continue where you left off.");
+        this.textContent = "RESUME SESSION";
+        this.disabled = false;
+        setQuickControlsDisabled(false);
+        document.getElementById("stage").classList.remove("booth-running");
+        sessionRunning = false;
+        return;
     }
 
-    stopCamera();
+    sessionRunning = false;
+    renderPips(-2);
+    // Camera stays warm (not stopped) so NEW SESSION can return straight to
+    // the live stage; resetSession() / page unload release it.
     setupSelection();
 };
 
-/**
- * Starts MediaRecorder to capture video from the camera stream.
- * Uses a circular buffer to keep only the last VIDEO_BUFFER_SECONDS.
- */
-async function startVideoRecording() {
+/** Starts MediaRecorder on the camera stream for the replay clip. */
+function startVideoRecording() {
     videoChunks = [];
-    videoStartTime = Date.now();
+    mediaRecorder = null;
+    if (!HAS_RECORDER || !VIDEO_MIME) return;
 
     try {
         const stream = video.srcObject;
         if (!stream) throw new Error('No camera stream available');
 
-        mediaRecorder = new MediaRecorder(stream, { mimeType: VIDEO_MIME });
-
-        mediaRecorder.ondataavailable = (event) => {
-            if (event.data && event.data.size > 0) {
-                videoChunks.push(event.data);
-                // Trim buffer to keep only last VIDEO_BUFFER_SECONDS
-                trimVideoBuffer();
-            }
+        const recorder = new MediaRecorder(stream, { mimeType: VIDEO_MIME });
+        recorder.ondataavailable = (event) => {
+            if (event.data && event.data.size > 0) videoChunks.push(event.data);
         };
-
-        // Request data every 100ms for smoother buffer management
-        mediaRecorder.start(100);
+        recorder.start(250);
+        mediaRecorder = recorder;
     } catch (err) {
         console.warn('MediaRecorder not available, video capture disabled:', err);
         mediaRecorder = null;
@@ -469,75 +953,90 @@ async function startVideoRecording() {
 }
 
 /**
- * Trims videoChunks to keep only approximately the last VIDEO_BUFFER_SECONDS.
- * Uses blob size estimation since we don't have exact timestamps.
- */
-function trimVideoBuffer() {
-    if (!mediaRecorder || videoChunks.length === 0) return;
-
-    // Estimate: each chunk is ~100ms at our recording interval
-    // We want to keep VIDEO_BUFFER_SECONDS * 10 chunks
-    const maxChunks = VIDEO_BUFFER_SECONDS * 10;
-    if (videoChunks.length > maxChunks) {
-        videoChunks = videoChunks.slice(-maxChunks);
-    }
-}
-
-/**
- * Runs a visual countdown for the specified seconds.
- * Updates timerEl every 100ms for smooth animation.
+ * Studio countdown: whole-second digits with a tick each second (higher
+ * pitch for the last 3), and a ring that drains smoothly via rAF. A timeout
+ * backs up rAF so the shot still fires if the tab is throttled.
  */
 function runCountdown(seconds, timerEl) {
     return new Promise((resolve) => {
-        const startTime = Date.now();
-        const endTime = startTime + seconds * 1000;
+        const total = seconds * 1000;
+        const end = performance.now() + total;
+        let lastWhole = null;
+        let done = false;
+        let raf = 0;
 
         timerEl.classList.remove("timer-success");
 
-        countdownInterval = setInterval(() => {
-            const now = Date.now();
-            const remaining = Math.max(0, Math.ceil((endTime - now) / 1000));
+        const finish = () => {
+            if (done) return;
+            done = true;
+            cancelAnimationFrame(raf);
+            clearTimeout(fallback);
+            countdownCancel = null;
+            setRing(0, true);
+            resolve();
+        };
 
-            // Show tenths of seconds for last 3 seconds for precision feel
-            if (remaining <= 3) {
-                const remainingMs = endTime - now;
-                const tenths = Math.ceil(remainingMs / 100) / 10;
-                timerEl.innerText = tenths.toFixed(1);
-            } else {
-                timerEl.innerText = remaining;
+        const frame = (now) => {
+            if (done) return;
+            const remaining = Math.max(0, end - now);
+            const whole = Math.ceil(remaining / 1000);
+            setRing(remaining / total, whole <= 3);
+            if (whole !== lastWhole && whole > 0) {
+                lastWhole = whole;
+                timerEl.textContent = String(whole);
+                timerEl.classList.remove("tick");
+                void timerEl.offsetWidth; // restart the pulse
+                timerEl.classList.add("tick");
+                boothAudio.tick(whole <= 3);
             }
+            if (remaining <= 0) return finish();
+            raf = requestAnimationFrame(frame);
+        };
 
-            if (now >= endTime) {
-                clearInterval(countdownInterval);
-                countdownInterval = null;
-                timerEl.innerText = "0";
-                resolve();
-            }
-        }, 100);
+        const fallback = setTimeout(finish, total + 250);
+        countdownCancel = () => {
+            done = true;
+            cancelAnimationFrame(raf);
+            clearTimeout(fallback);
+            countdownCancel = null;
+        };
+        raf = requestAnimationFrame(frame);
     });
 }
 
 /**
- * Stops video recording and returns the buffered video as a Blob.
- * Returns null if MediaRecorder wasn't available.
+ * Stops video recording and returns the recorded clip as a Blob.
+ * Returns null if MediaRecorder wasn't available or produced nothing.
  */
-async function stopVideoRecording() {
-    if (!mediaRecorder) return null;
+function stopVideoRecording() {
+    const recorder = mediaRecorder;
+    mediaRecorder = null;
+    if (!recorder || recorder.state === 'inactive') return Promise.resolve(null);
 
     return new Promise((resolve) => {
-        mediaRecorder.onstop = () => {
-            if (videoChunks.length === 0) {
-                resolve(null);
-                return;
-            }
-            const blob = new Blob(videoChunks, { type: VIDEO_MIME });
+        const done = () => {
+            const chunks = videoChunks;
             videoChunks = [];
-            mediaRecorder = null;
-            resolve(blob);
+            resolve(chunks.length ? new Blob(chunks, { type: VIDEO_MIME }) : null);
         };
-
-        mediaRecorder.stop();
+        recorder.onstop = done;
+        recorder.onerror = done;
+        try {
+            recorder.stop();
+        } catch (err) {
+            console.warn('Recorder stop failed', err);
+            done();
+        }
     });
+}
+
+/** Enter/Space activates role=checkbox / role=radio cards like a button. */
+function activateOnKey(e) {
+    if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        e.currentTarget.click();
+    }
 }
 
 function setupSelection() {
@@ -546,39 +1045,56 @@ function setupSelection() {
     capturedPhotos.forEach((photoObj, idx) => {
         const div = document.createElement("div");
         div.className = "photo-choice";
-        div.innerHTML = `<img src="${photoObj.still}" alt="Captured photo ${idx + 1}">`;
+        div.tabIndex = 0;
+        div.setAttribute("role", "checkbox");
+        div.setAttribute("aria-checked", "false");
+        div.setAttribute("aria-label", `Photo ${idx + 1}`);
+        const img = document.createElement("img");
+        img.src = photoObj.still;
+        img.alt = `Captured photo ${idx + 1}`;
+        img.decoding = "async";
+        div.appendChild(img);
         div.onclick = () => {
             if (selectedPhotoIndices.includes(idx)) {
                 selectedPhotoIndices = selectedPhotoIndices.filter((i) => i !== idx);
             } else if (selectedPhotoIndices.length < PHOTOS_TO_KEEP) {
                 selectedPhotoIndices.push(idx);
             }
-            div.classList.toggle("selected", selectedPhotoIndices.includes(idx));
+            const isSelected = selectedPhotoIndices.includes(idx);
+            div.classList.toggle("selected", isSelected);
+            div.setAttribute("aria-checked", String(isSelected));
             const btn = document.getElementById("confirmPhotosBtn");
             btn.disabled = selectedPhotoIndices.length !== PHOTOS_TO_KEEP;
             btn.innerText = `LOCK IN PHOTOS (${selectedPhotoIndices.length}/${PHOTOS_TO_KEEP})`;
         };
+        div.onkeydown = activateOnKey;
         grid.appendChild(div);
     });
     showScreen("selectionScreen");
 }
 
-document.getElementById("confirmPhotosBtn").onclick = async () => {
+document.getElementById("confirmPhotosBtn").onclick = async function () {
+    if (selectedPhotoIndices.length !== PHOTOS_TO_KEEP) return;
+    const token = sessionToken;
+    this.disabled = true;
     showScreen("processingScreen");
 
+    // Progress follows real work: 4 photo decodes + every frame thumbnail.
     const bar = document.getElementById("progressBar");
-    let progress = 0;
-    const progressInterval = setInterval(() => {
-        progress += 0.5;
-        if (progress >= 100) {
-            clearInterval(progressInterval);
-            setTimeout(() => showScreen("frameSelection"), 200);
-        }
-        bar.style.width = `${progress}%`;
-    }, 50);
+    const barTrack = bar.parentElement;
+    const totalSteps = PHOTOS_TO_KEEP + FRAMES.length;
+    let doneSteps = 0;
+    const setProgress = () => {
+        const pct = Math.round((doneSteps / totalSteps) * 100);
+        bar.style.width = `${pct}%`;
+        barTrack.setAttribute("aria-valuenow", String(pct));
+    };
+    const step = () => { doneSteps++; setProgress(); };
+    bar.style.width = "0%";
+    const shownAt = performance.now();
 
     const photoImgs = await Promise.all(
-        selectedPhotoIndices.map((i) => loadImage(capturedPhotos[i].still))
+        selectedPhotoIndices.map((i) => loadImage(capturedPhotos[i].still).finally(step))
     );
 
     const grid = document.getElementById("frameGrid");
@@ -593,9 +1109,14 @@ document.getElementById("confirmPhotosBtn").onclick = async () => {
         { threshold: 0.2 }
     );
 
+    const thumbJobs = [];
     for (const frame of FRAMES) {
         const card = document.createElement("div");
         card.className = "frame-card";
+        card.tabIndex = 0;
+        card.setAttribute("role", "radio");
+        card.setAttribute("aria-checked", "false");
+        card.setAttribute("aria-label", frame.name);
         const cnv = document.createElement("canvas");
         cnv.width = 400;
         cnv.height = 1200;
@@ -603,18 +1124,24 @@ document.getElementById("confirmPhotosBtn").onclick = async () => {
 
         const info = document.createElement("div");
         info.className = "frame-label-overlay";
-        info.innerHTML = `
-            <div class="frame-name">${frame.name}</div>
-        `;
+        const nameEl = document.createElement("div");
+        nameEl.className = "frame-name";
+        nameEl.textContent = frame.name;
+        info.appendChild(nameEl);
 
-        card.appendChild(cnv);
         card.appendChild(info);
         card.onclick = () => {
+            if (finalizing) return;
             selectedFrame = frame;
-            document.querySelectorAll(".frame-card").forEach((c) => c.classList.remove("selected"));
+            document.querySelectorAll(".frame-card").forEach((c) => {
+                c.classList.remove("selected");
+                c.setAttribute("aria-checked", "false");
+            });
             card.classList.add("selected");
+            card.setAttribute("aria-checked", "true");
             document.getElementById("finalizeBtn").disabled = false;
         };
+        card.onkeydown = activateOnKey;
 
         grid.appendChild(card);
         observer.observe(card);
@@ -622,7 +1149,7 @@ document.getElementById("confirmPhotosBtn").onclick = async () => {
         // Preview: draw base thumb, then the user's 4 photos, then the overlay
         // thumb — the same layer order as generateFinal() so overlay art that
         // overlaps a photo slot sits on top of the photo. No full PNG needed.
-        (async () => {
+        thumbJobs.push((async () => {
             const pair = await getFrameThumb(frame);
             const thumbBase = pair?.base;
             const thumbOverlay = pair?.overlay;
@@ -644,8 +1171,21 @@ document.getElementById("confirmPhotosBtn").onclick = async () => {
                 tCtx.drawImage(p, sx, sy, sw, sh, xPos, yPos, pW, pH);
             });
             if (thumbOverlay) tCtx.drawImage(thumbOverlay, 0, 0, cnv.width, cnv.height);
-        })();
+        })().catch((err) => console.warn(`Preview failed for ${frame.name}`, err)).finally(step));
     }
+
+    // Move on when every preview is drawn (or after 8s on a slow connection —
+    // late thumbs keep painting into their cards). Hold the screen at least
+    // ~700ms so the transition reads as intentional rather than a flicker.
+    await Promise.race([Promise.all(thumbJobs), sleep(8000)]);
+    doneSteps = totalSteps;
+    setProgress();
+    const minVisible = 700 - (performance.now() - shownAt);
+    if (minVisible > 0) await sleep(minVisible);
+    await sleep(200);
+    this.disabled = false;
+    if (token !== sessionToken) return;
+    showScreen("frameSelection");
 };
 
 async function drawToCanvas(cnv, frame, photos) {
@@ -719,7 +1259,12 @@ function imageToDataUrl(img) {
 }
 
 async function generateFinal() {
+    // Timer expiry and a FINALIZE click can race; only the first one runs.
+    if (finalizing) return;
+    finalizing = true;
+    const token = sessionToken;
     if (frameSelectionInterval) clearInterval(frameSelectionInterval);
+    frameSelectionInterval = null;
     const btn = document.getElementById("finalizeBtn");
     btn.disabled = true;
     btn.innerText = "PROCESSING...";
@@ -740,25 +1285,37 @@ async function generateFinal() {
                 else reject(new Error("Could not create PNG export"));
             }, "image/png");
         });
+        if (token !== sessionToken) return;
         const url = URL.createObjectURL(blob);
         createdObjectUrls.push(url);
 
-        document.getElementById("finalOutput").innerHTML =
-            `<img src="${url}" style="max-height: 75vh; width: auto; border-radius: 8px;" alt="Final photo strip">`;
+        const output = document.getElementById("finalOutput");
+        output.innerHTML = "";
+        const stripImg = document.createElement("img");
+        stripImg.className = "final-strip";
+        stripImg.alt = "Final photo strip";
+        stripImg.src = url;
+        output.appendChild(stripImg);
         const downloadLink = document.getElementById("downloadLink");
         downloadLink.href = url;
         downloadLink.download = "lock-in-strip.png";
+        document.getElementById("downloadStripBtn").disabled = false;
 
-        // After generating still, process the replay strip
-        await processReplayStrip();
-
+        // Show the still immediately; the replay + QR fill in below it.
+        showScreen("resultScreen");
+        processReplayStrip(); // intentionally not awaited
     } catch (err) {
         console.error("Final generation failed", err);
-        const message = err?.message || String(err);
-        document.getElementById("finalOutput").innerHTML =
-            `<div style="color: #fff; background: rgba(0,0,0,0.6); padding: 16px 20px; border-radius: 8px;">We couldn’t generate your strip.<br><small>${message}</small></div>`;
+        const output = document.getElementById("finalOutput");
+        output.innerHTML = "";
+        const msg = document.createElement("div");
+        msg.className = "error-text";
+        msg.textContent = "We couldn't generate your strip. Tap New Session to try again.";
+        output.appendChild(msg);
+        document.getElementById("downloadStripBtn").disabled = true;
         btn.disabled = false;
         btn.innerText = "FINALIZE & PRINT";
+        finalizing = false;
         showScreen("resultScreen");
     }
 }
@@ -769,12 +1326,48 @@ function downloadFinalImage() {
         return;
     }
 
-    const tempLink = document.createElement("a");
-    tempLink.href = downloadLink.href;
-    tempLink.download = downloadLink.download || "lock-in-strip.png";
-    document.body.appendChild(tempLink);
-    tempLink.click();
-    document.body.removeChild(tempLink);
+    triggerDownload(downloadLink.href, downloadLink.download || "lock-in-strip.png");
+    const btn = document.getElementById("downloadStripBtn");
+    btn.disabled = true;
+    flashButton(btn, "SAVED!", "DOWNLOAD STRIP", 1600);
+}
+
+function triggerDownload(href, filename) {
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+}
+
+/** fetch() that aborts after `ms` so a stalled connection can't hang the UI. */
+async function fetchWithTimeout(url, options = {}, ms = UPLOAD_TIMEOUT_MS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    const outer = options.signal;
+    const onOuterAbort = () => controller.abort();
+    if (outer) {
+        if (outer.aborted) controller.abort();
+        else outer.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    try {
+        return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+        clearTimeout(timer);
+        outer?.removeEventListener('abort', onOuterAbort);
+    }
+}
+
+/** Shows a transient label on a button, then restores it. */
+function flashButton(btn, text, restore, ms = 2000) {
+    if (!btn) return;
+    btn.textContent = text;
+    setTimeout(() => {
+        btn.disabled = false;
+        btn.textContent = restore;
+    }, ms);
 }
 
 /** Loads an image from a URL (or data URL). Resolves null on error instead
@@ -791,27 +1384,42 @@ function loadImage(src) {
     });
 }
 
-/** Loads a video from a Blob and returns a ready-to-seek <video> element. */
+/** Loads a video from a Blob and returns a ready-to-seek <video> element.
+ * Resolves null (slot falls back to the still photo) if the clip can't load. */
 function loadVideo(blob) {
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
         if (!blob) return resolve(null);
         const url = URL.createObjectURL(blob);
-        createdObjectUrls.push(url);
         const video = document.createElement('video');
-        video.src = url;
+        let settled = false;
+        const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (!result) URL.revokeObjectURL(url);
+            resolve(result);
+        };
+        const timer = setTimeout(() => finish(null), 5000);
         video.muted = true;
         video.playsInline = true;
-        video.preload = 'metadata';
+        video.preload = 'auto';
         video.onloadedmetadata = () => {
-            // Seek to 0 to ensure it's ready
             video.currentTime = 0;
-            resolve(video);
+            finish(video);
         };
-        video.onerror = () => {
-            URL.revokeObjectURL(url);
-            reject(new Error('Failed to load video'));
-        };
+        video.onerror = () => finish(null);
+        video.src = url;
     });
+}
+
+/** Releases a <video> created by loadVideo(). */
+function disposeVideo(v) {
+    if (!v) return;
+    const src = v.src;
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+    if (src.startsWith('blob:')) URL.revokeObjectURL(src);
 }
 
 /**
@@ -830,7 +1438,7 @@ function loadVideo(blob) {
  *    Pre-buffers all 4 videos, calls await video.play() on each so they decode continuously,
  *    and resets all 4 to currentTime=0 together once per 4000ms cycle (NOT every frame).
  */
-async function generateReplayStrip(selectedIndices, frame) {
+async function generateReplayStrip(selectedIndices, frame, token = sessionToken) {
     const canvas = document.createElement('canvas');
     canvas.width = SLOT.canvasWidth;
     canvas.height = SLOT.canvasHeight;
@@ -917,21 +1525,20 @@ async function generateReplayStrip(selectedIndices, frame) {
         // NO video.loop = true - we drive playback via master clock
         video.currentTime = 0;
 
-        // Wait for video to be fully buffered and seekable
+        // Wait for video to be buffered — but never forever: MediaRecorder
+        // blobs sometimes never fire canplaythrough. After 3s we go with what
+        // we have; the slot keeps its still photo until frames arrive.
         if (video.readyState < 3) {
-            await new Promise((resolve, reject) => {
-                const onCanPlayThrough = () => {
-                    video.removeEventListener('canplaythrough', onCanPlayThrough);
-                    video.removeEventListener('error', onError);
+            await new Promise((resolve) => {
+                const done = () => {
+                    clearTimeout(t);
+                    video.removeEventListener('canplaythrough', done);
+                    video.removeEventListener('error', done);
                     resolve();
                 };
-                const onError = (e) => {
-                    video.removeEventListener('canplaythrough', onCanPlayThrough);
-                    video.removeEventListener('error', onError);
-                    reject(e);
-                };
-                video.addEventListener('canplaythrough', onCanPlayThrough);
-                video.addEventListener('error', onError);
+                const t = setTimeout(done, 3000);
+                video.addEventListener('canplaythrough', done);
+                video.addEventListener('error', done);
             });
         }
 
@@ -963,8 +1570,10 @@ async function generateReplayStrip(selectedIndices, frame) {
 
     recorder.start();
 
-    // Render 120 frames (4 seconds at 30fps)
-    for (let frameIdx = 0; frameIdx < REPLAY_TOTAL_FRAMES; frameIdx++) {
+    // Render for the full clip duration by wall clock. captureStream records
+    // in real time, so counting rAF ticks (60+/s on most displays) would cut
+    // the replay short; this loop runs until CLIP_DURATION_MS has elapsed.
+    for (let frameIdx = 0; performance.now() - startTime < CLIP_DURATION_MS && token === sessionToken; frameIdx++) {
         // Master clock: elapsed time within the 4-second cycle
         const elapsedMs = (performance.now() - startTime) % CLIP_DURATION_MS;
 
@@ -1028,28 +1637,29 @@ async function generateReplayStrip(selectedIndices, frame) {
             ctx.drawImage(frameAssets.overlay, 0, 0, canvas.width, canvas.height);
         }
 
-        // Update progress
-        if (frameIdx % 10 === 0) {
-            const progress = Math.round((frameIdx / REPLAY_TOTAL_FRAMES) * 100);
-            const progressBar = document.getElementById('replayProgressBar');
-            const statusEl = document.getElementById('replayStatus');
-            if (progressBar) progressBar.style.width = `${progress}%`;
-            if (statusEl) statusEl.textContent = `Rendering frame ${frameIdx + 1} / ${REPLAY_TOTAL_FRAMES}...`;
+        // Update progress (compositing = first 70% of the bar; upload = the rest)
+        if (frameIdx % 6 === 0) {
+            const frac = Math.min(1, (performance.now() - startTime) / CLIP_DURATION_MS);
+            setReplayProgress(frac * 70, `Compositing ${Math.round(frac * 100)}%`);
         }
 
         // Wait for next frame (sync to 30fps via captureStream)
         await new Promise(r => requestAnimationFrame(r));
     }
 
-    // After rendering, stop recorder
-    recorder.stop();
-
-    return new Promise((resolve) => {
-        recorder.onstop = () => {
-            const blob = new Blob(chunks, { type: VIDEO_MIME });
-            resolve(blob);
-        };
+    // After rendering, stop recorder (handler attached before stop() to avoid a race)
+    const blob = await new Promise((resolve) => {
+        recorder.onstop = () => resolve(new Blob(chunks, { type: VIDEO_MIME }));
+        recorder.stop();
     });
+
+    // Free decoders, blob URLs, slot canvases and the canvas stream
+    videos.forEach(disposeVideo);
+    stream.getTracks().forEach((t) => t.stop());
+    slotCanvases.forEach((c) => { c.width = 0; c.height = 0; });
+    canvas.width = 0;
+    canvas.height = 0;
+    return token === sessionToken ? blob : null; // null = session was reset mid-render
 }
 
 /**
@@ -1062,9 +1672,10 @@ function normalizeCloudinaryUrl(url) {
 }
 
 /**
- * Uploads video blob to Cloudinary and returns normalized secure URL.
+ * Uploads video blob to Cloudinary. Returns { url, publicId }: the normalized
+ * MP4 URL, and the public ID that the short QR link (?r=<id>) carries.
  */
-async function uploadToCloudinary(videoBlob) {
+async function uploadToCloudinary(videoBlob, signal) {
     const cloudName = window.CLOUDINARY_CLOUD_NAME || CLOUDINARY_CLOUD_NAME;
     const uploadPreset = window.CLOUDINARY_UPLOAD_PRESET || CLOUDINARY_UPLOAD_PRESET;
 
@@ -1072,21 +1683,19 @@ async function uploadToCloudinary(videoBlob) {
     formData.append('file', videoBlob);
     formData.append('upload_preset', uploadPreset);
 
-    const statusEl = document.getElementById('replayStatus');
-    if (statusEl) statusEl.textContent = 'Uploading to Cloudinary...';
-
-    const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/video/upload`, {
+    const response = await fetchWithTimeout(`https://api.cloudinary.com/v1_1/${cloudName}/video/upload`, {
         method: 'POST',
-        body: formData
-    });
+        body: formData,
+        signal,
+    }, UPLOAD_TIMEOUT_MS);
 
     if (!response.ok) {
-        const error = await response.json();
+        const error = await response.json().catch(() => ({}));
         throw new Error(`Cloudinary upload failed: ${error.error?.message || response.statusText}`);
     }
 
     const data = await response.json();
-    return normalizeCloudinaryUrl(data.secure_url);
+    return { url: normalizeCloudinaryUrl(data.secure_url), publicId: data.public_id || null };
 }
 
 /**
@@ -1113,7 +1722,10 @@ function renderQRCode(url) {
             text: url,
             width: 512,
             height: 512,
-            correctLevel: QRCode.CorrectLevel.H,
+            // M (15% recovery) on a short URL = far fewer modules than H on a
+            // long one, so phone cameras lock on instantly. Shown on a clean
+            // white panel, so H's extra redundancy isn't needed.
+            correctLevel: QRCode.CorrectLevel.M,
             colorDark: '#062014',
             colorLight: '#ffffff'
         });
@@ -1136,175 +1748,252 @@ function renderQRCode(url) {
     }
 }
 
+function setReplayProgress(pct, text, isError = false) {
+    const bar = document.getElementById('replayProgressBar');
+    const statusEl = document.getElementById('replayStatus');
+    if (bar && pct != null) {
+        bar.style.width = `${pct}%`;
+        bar.parentElement.setAttribute('aria-valuenow', String(Math.round(pct)));
+    }
+    if (statusEl && text != null) {
+        statusEl.textContent = text;
+        statusEl.classList.toggle('is-error', isError);
+    }
+    if (bar) bar.parentElement.hidden = isError;
+}
+
+function setSaveVideoState(state) {
+    const btn = document.getElementById('downloadVideoBtn');
+    btn.hidden = state === 'hidden';
+    btn.disabled = state !== 'ready';
+    btn.classList.toggle('is-loading', state === 'preparing');
+    btn.textContent = state === 'preparing' ? 'PREPARING VIDEO' : 'SAVE VIDEO';
+}
+
 /**
- * Shows the replay processing screen and generates the animated strip.
+ * Generates the animated strip next to the already-visible still, then
+ * uploads it for the QR. The guest can download the still the whole time;
+ * SAVE VIDEO shows a preparing state until the clip exists.
  */
 async function processReplayStrip() {
-    showScreen('replayProcessingScreen');
+    const token = sessionToken;
+    const section = document.getElementById('replaySection');
+    const pending = document.getElementById('replayPending');
+    const preview = document.getElementById('replayPreview');
+    const retryBtn = document.getElementById('retryUploadBtn');
 
-    // Reset progress bar
-    const progressBar = document.getElementById('replayProgressBar');
-    const statusEl = document.getElementById('replayStatus');
-    if (progressBar) progressBar.style.width = '0%';
-    if (statusEl) statusEl.textContent = 'Compositing video frames...';
+    if (!HAS_RECORDER || !VIDEO_MIME || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
+        return; // Still-only booth on this browser; nothing to show.
+    }
 
+    section.hidden = false;
+    pending.hidden = false;
+    preview.hidden = true;
+    retryBtn.hidden = true;
+    setSaveVideoState('preparing');
+    setReplayProgress(0, 'Preparing video...');
+
+    let blob;
     try {
-        // Get selected frame and video indices
         const selectedFrameData = selectedFrame || FRAMES[0];
-        const selectedIndices = selectedPhotoIndices;
-
-        // Generate animated replay strip
-        if (statusEl) statusEl.textContent = 'Compositing video frames...';
-
-        const videoBlob = await generateReplayStrip(selectedIndices, selectedFrameData);
-
-        // Store blob for potential retry / local fallback
-        replayVideoBlob = videoBlob;
-
-        // Upload to Cloudinary
-        if (statusEl) statusEl.textContent = 'Uploading replay & generating QR...';
-
-        let cloudinaryUrl;
-        let uploadError = null;
-        try {
-            cloudinaryUrl = await uploadToCloudinary(videoBlob);
-        } catch (err) {
-            console.error('Cloudinary upload failed:', err);
-            uploadError = err;
-        }
-
-        if (uploadError) {
-            // Clear any previous retry/error UI
-            const replayContainer = document.getElementById('replayPreviewContainer');
-            const replayVideo = document.getElementById('replayPreview');
-            if (replayContainer && replayVideo) {
-                replayContainer.style.display = 'block';
-                replayVideo.src = URL.createObjectURL(videoBlob);
-                createdObjectUrls.push(replayVideo.src);
-            }
-            if (statusEl) statusEl.textContent = `Upload failed — QR code will point to homepage without video.`;
-            showScreen('resultScreen');
-            // QR code will encode just the base homepage (no replay param)
-            renderQRCode('https://seanyooo.github.io/photosynthesisbooth/');
-            const qrSection = document.getElementById('qrSection');
-            if (qrSection) qrSection.style.display = 'block';
-            const downloadVideoBtn = document.getElementById('downloadVideoBtn');
-            if (downloadVideoBtn) downloadVideoBtn.style.display = 'block';
-            return;
-        }
-
-        replayCloudinaryUrl = cloudinaryUrl;
-
-        // Show result screen with replay preview and QR code
-        showResultWithReplay(cloudinaryUrl);
-
+        blob = await generateReplayStrip(selectedPhotoIndices, selectedFrameData, token);
     } catch (err) {
+        if (token !== sessionToken) return;
         console.error('Replay processing failed:', err);
-        const message = err?.message || String(err);
-        document.getElementById('replayStatus').textContent = `Error: ${message}`;
-        // Fall back to result screen without replay
-        showScreen('resultScreen');
+        setSaveVideoState('hidden');
+        setReplayProgress(null, "The moving strip couldn't be made this time. Your photo strip is ready to download.", true);
+        return;
     }
+    if (token !== sessionToken || !blob) return;
+    replayVideoBlob = blob;
+
+    // Local preview + save are available right away, before any upload.
+    const localUrl = URL.createObjectURL(replayVideoBlob);
+    createdObjectUrls.push(localUrl);
+    preview.src = localUrl;
+    preview.hidden = false;
+    preview.play().catch(() => {});
+    setSaveVideoState('ready');
+
+    await uploadReplayAndShowQR();
+}
+
+/** Uploads the replay (one automatic retry), then renders the QR. */
+async function uploadReplayAndShowQR() {
+    const token = sessionToken;
+    const pending = document.getElementById('replayPending');
+    const retryBtn = document.getElementById('retryUploadBtn');
+    retryBtn.hidden = true;
+    if (!replayVideoBlob) return;
+
+    uploadController?.abort();
+    uploadController = new AbortController();
+    const { signal } = uploadController;
+
+    let result = null;
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        setReplayProgress(75, attempt === 1 ? 'Uploading for your QR code...' : 'Slow connection, retrying upload...');
+        try {
+            result = await uploadToCloudinary(replayVideoBlob, signal);
+            lastErr = null;
+            break;
+        } catch (err) {
+            if (token !== sessionToken) return;
+            console.error(`Cloudinary upload attempt ${attempt} failed:`, err);
+            lastErr = err;
+            if (attempt < 2) await sleep(1500);
+        }
+    }
+    if (token !== sessionToken) return;
+
+    if (lastErr) {
+        const timedOut = lastErr.name === 'AbortError';
+        setReplayProgress(
+            null,
+            timedOut
+                ? 'Upload timed out, so no QR code yet. Save the video here, or retry.'
+                : "Upload failed, so no QR code yet. Save the video here, or retry.",
+            true
+        );
+        retryBtn.hidden = false;
+        retryBtn.disabled = false;
+        return;
+    }
+
+    replayCloudinaryUrl = result.url;
+    setReplayProgress(100, 'Ready');
+    pending.hidden = true;
+    showResultWithReplay(result);
+}
+
+function retryReplayUpload() {
+    document.getElementById('retryUploadBtn').disabled = true;
+    uploadReplayAndShowQR();
 }
 
 /**
- * Shows the result screen with replay video preview and QR code.
+ * Renders the QR for the uploaded replay. Prefers the short form
+ * <booth>/?r=<public_id> (~60 chars → a sparse, fast-scanning code); falls
+ * back to the legacy ?replay=<full url> if Cloudinary gave no usable ID.
  */
-function showResultWithReplay(videoUrl) {
-    // Show replay video preview
-    const replayContainer = document.getElementById('replayPreviewContainer');
-    const replayVideo = document.getElementById('replayPreview');
-    if (replayContainer && replayVideo) {
-        replayVideo.src = videoUrl;
-        replayContainer.style.display = 'block';
-    }
-
-    // Generate and show QR code
-    // Encoded as: https://seanyooo.github.io/photosynthesisbooth/?replay=<encoded_cloudinary_url>
-    const replayPageUrl = `https://seanyooo.github.io/photosynthesisbooth/?replay=${encodeURIComponent(videoUrl)}`;
+function showResultWithReplay({ url, publicId }) {
+    const replayPageUrl = publicId && PUBLIC_ID_PATTERN.test(publicId)
+        ? `${PUBLIC_BOOTH_URL}?r=${publicId}`
+        : `${PUBLIC_BOOTH_URL}?replay=${encodeURIComponent(url)}`;
     renderQRCode(replayPageUrl);
-
-    const qrSection = document.getElementById('qrSection');
-    if (qrSection) qrSection.style.display = 'block';
-
-    // Show download video button
-    const downloadVideoBtn = document.getElementById('downloadVideoBtn');
-    if (downloadVideoBtn) downloadVideoBtn.style.display = 'block';
-
-    showScreen('resultScreen');
+    document.getElementById('qrSection').hidden = false;
 }
 
 /**
- * Downloads the replay video from Cloudinary or local blob.
- * Fetches the video as blob and triggers a download via object URL
- * to work around cross-origin restrictions on <a download> with remote URLs.
+ * Saves the replay video. Uses the local blob (instant, works offline);
+ * falls back to fetching the Cloudinary copy.
  */
 async function downloadReplayVideo() {
     const btn = document.getElementById('downloadVideoBtn');
-    const url = window.replayVideoUrl;
-    if (!url) return;
-
-    if (btn) {
-        btn.disabled = true;
-        btn.textContent = 'DOWNLOADING...';
-    }
+    if (btn) btn.disabled = true;
 
     try {
-        // First try: if it's a local blob URL, use it directly
-        if (url.startsWith('blob:')) {
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = 'photosynthesis-booth-replay.mp4';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            if (btn) {
-                btn.textContent = 'DOWNLOADED!';
-                setTimeout(() => {
-                    btn.disabled = false;
-                    btn.textContent = 'SAVE VIDEO';
-                }, 2000);
-            }
-            return;
+        if (replayVideoBlob) {
+            const url = URL.createObjectURL(replayVideoBlob);
+            triggerDownload(url, `photosynthesis-booth-replay.${VIDEO_EXT}`);
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+        } else if (replayCloudinaryUrl) {
+            if (btn) btn.textContent = 'DOWNLOADING...';
+            const response = await fetchWithTimeout(replayCloudinaryUrl, {}, UPLOAD_TIMEOUT_MS);
+            if (!response.ok) throw new Error('Failed to fetch video');
+            const url = URL.createObjectURL(await response.blob());
+            triggerDownload(url, 'photosynthesis-booth-replay.mp4');
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+        } else {
+            throw new Error('No replay video available');
         }
-
-        // Second try: fetch remote URL (Cloudinary) as blob
-        const response = await fetch(url);
-        if (!response.ok) throw new Error('Failed to fetch video');
-
-        const blob = await response.blob();
-        const objectUrl = URL.createObjectURL(blob);
-
-        const a = document.createElement('a');
-        a.href = objectUrl;
-        a.download = 'photosynthesis-booth-replay.mp4';
-        a.style.display = 'none';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(objectUrl);
-
-        if (btn) {
-            btn.textContent = 'DOWNLOADED!';
-            setTimeout(() => {
-                btn.disabled = false;
-                btn.textContent = 'SAVE VIDEO';
-            }, 2000);
-        }
+        flashButton(btn, 'SAVED!', 'SAVE VIDEO');
     } catch (err) {
         console.error('Download failed:', err);
-        if (btn) {
-            btn.textContent = 'ERROR - TRY AGAIN';
-            setTimeout(() => {
-                btn.disabled = false;
-                btn.textContent = 'SAVE VIDEO';
-            }, 3000);
-        }
+        flashButton(btn, 'ERROR - TRY AGAIN', 'SAVE VIDEO', 3000);
     }
+}
+
+/**
+ * Tears down everything a session created, without reloading: cancels any
+ * in-flight burst / replay render / upload, stops recorders, frees blob URLs,
+ * video decoders and canvases, and restores every screen to its initial state.
+ * The camera stream is kept warm for the next guest.
+ */
+function resetSession() {
+    sessionToken++;
+
+    // timers + in-flight work
+    if (countdownCancel) countdownCancel();
+    if (recordStartTimer) clearTimeout(recordStartTimer);
+    recordStartTimer = null;
+    if (frameSelectionInterval) clearInterval(frameSelectionInterval);
+    frameSelectionInterval = null;
+    uploadController?.abort();
+    uploadController = null;
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        try { mediaRecorder.stop(); } catch (_) { /* ignore */ }
+    }
+    mediaRecorder = null;
+    videoChunks = [];
+
+    // memory: blob URLs, clips, cached decoded frames
+    createdObjectUrls.forEach((url) => URL.revokeObjectURL(url));
+    createdObjectUrls = [];
+    capturedPhotos = [];
+    selectedPhotoIndices = [];
+    selectedFrame = null;
+    replayVideoBlob = null;
+    replayCloudinaryUrl = null;
+    sessionRunning = false;
+    finalizing = false;
+
+    // result screen
+    document.getElementById('finalOutput').innerHTML = '';
+    const preview = document.getElementById('replayPreview');
+    preview.pause();
+    preview.removeAttribute('src');
+    preview.load();
+    preview.hidden = true;
+    document.getElementById('replaySection').hidden = true;
+    document.getElementById('qrSection').hidden = true;
+    const qr = document.getElementById('qrCanvas');
+    qr.getContext('2d').clearRect(0, 0, qr.width, qr.height);
+    document.getElementById('downloadLink').setAttribute('href', '#');
+    document.getElementById('downloadStripBtn').disabled = false;
+    setSaveVideoState('hidden');
+    document.getElementById('retryUploadBtn').hidden = true;
+    setReplayProgress(0, '');
+
+    // selection + frame screens (dropping canvases frees their backing stores)
+    document.getElementById('selectionGrid').innerHTML = '';
+    const confirmBtn = document.getElementById('confirmPhotosBtn');
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = `LOCK IN PHOTOS (0/${PHOTOS_TO_KEEP})`;
+    document.querySelectorAll('#frameGrid canvas').forEach((c) => { c.width = 0; c.height = 0; });
+    document.getElementById('frameGrid').innerHTML = '';
+    const finalizeBtn = document.getElementById('finalizeBtn');
+    finalizeBtn.disabled = true;
+    finalizeBtn.textContent = 'FINALIZE & PRINT';
+    document.getElementById('progressBar').style.width = '0%';
+
+    // booth stage
+    hideFreezeFrame();
+    const freeze = document.getElementById('freezeFrame');
+    freeze.width = 0;
+    freeze.height = 0;
 }
 
 function startNewSession() {
-    createdObjectUrls.forEach((url) => URL.revokeObjectURL(url));
-    stopCamera();
-    location.reload();
+    resetSession();
+    if (isCameraLive()) {
+        openStage();
+    } else {
+        // Camera was lost (unplugged, revoked): warm it up again
+        beginSetup();
+    }
 }
+
+// Release the camera if the page is closed or navigated away.
+window.addEventListener('pagehide', stopCamera);

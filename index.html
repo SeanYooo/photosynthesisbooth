@@ -4,7 +4,7 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>Lock In | Photo Booth</title>
-        <link rel="stylesheet" href="style.css?v=20260708" />
+        <link rel="stylesheet" href="style.css?v=20261205b" />
         <!-- Config (gitignored, with fallback defaults in app.js) -->
         <script src="config.js"></script>
         <!-- Open Graph / Twitter -->
@@ -29,7 +29,7 @@
                 <img src="assets/booth-logo.png" alt="Lock In logo" width="3840" height="2160" loading="eager" decoding="async" fetchpriority="high" />
             </div>
             <div class="tagline">Tap to begin</div>
-            <div id="localFileWarning" style="display: none; color: #ffefcc; margin: 12px auto 0; max-width: 480px; font-size: 0.95rem; line-height: 1.4;">
+            <div id="localFileWarning" class="notice" hidden>
                 Open this app from a local web server such as <strong>python3 -m http.server 8000</strong> for the camera and image export features to work properly.
             </div>
             <button onclick="beginSetup()">INITIATE BOOTH</button>
@@ -37,37 +37,63 @@
 
         <!-- Init Screen -->
         <div id="initScreen" class="screen">
-            <div class="tagline">Initializing Environment...</div>
-            <div id="cameraError" class="error-text" style="display: none"></div>
-        </div>
-
-        <!-- Ready Prompt -->
-        <div id="readyPrompt" class="screen">
-            <div class="logo-container">
-                <img src="assets/booth-logo.png" alt="Lock In logo" width="3840" height="2160" loading="lazy" decoding="async" />
+            <div id="initStatus" class="tagline loading-dots" role="status">Initializing Environment</div>
+            <div id="cameraError" class="error-panel" role="alert" hidden>
+                <p id="cameraErrorTitle" class="error-title"></p>
+                <p id="cameraErrorBody" class="error-body"></p>
+                <button type="button" onclick="beginSetup()">TRY AGAIN</button>
             </div>
-            <button onclick="startBooth()">START BOOTH</button>
         </div>
 
-        <!-- Photo Booth View -->
+        <!-- Photo Booth View: camera stage doubles as the ready state -->
         <div id="booth" class="screen">
             <div class="booth-layout">
-                <div class="video-container">
-                    <video id="video" autoplay playsinline></video>
+                <div class="video-container" id="stage">
+                    <video id="video" autoplay playsinline muted></video>
+                    <!-- Matches the strip's photo slot (SLOT 1350x1007), positioned by JS -->
+                    <div id="cropGuide" class="crop-guide" aria-hidden="true">
+                        <span class="corner tl"></span><span class="corner tr"></span>
+                        <span class="corner bl"></span><span class="corner br"></span>
+                    </div>
+                    <canvas id="freezeFrame" class="freeze-frame" aria-hidden="true"></canvas>
+                    <div id="stageCue" class="stage-cue" role="status" hidden></div>
+                    <div id="curtain" class="curtain" aria-hidden="true">
+                        <div class="curtain-half top"></div>
+                        <div class="curtain-half bottom"></div>
+                        <div class="curtain-label loading-dots">Warming up camera</div>
+                    </div>
                 </div>
                 <div class="side-controls">
                     <div class="status-panel">
                         <div id="label">READY</div>
-                        <div id="timer">--</div>
+                        <div id="shotPips" class="shot-pips" aria-hidden="true"></div>
+                        <div class="timer-ring">
+                            <svg viewBox="0 0 120 120" aria-hidden="true">
+                                <circle class="ring-track" cx="60" cy="60" r="54"></circle>
+                                <circle id="ringProgress" class="ring-progress" cx="60" cy="60" r="54"></circle>
+                            </svg>
+                            <div id="timer" aria-live="off">--</div>
+                        </div>
+                        <div id="boothError" class="error-text" role="alert" hidden></div>
                     </div>
-                    <button id="startBtn">START SESSION</button>
+                    <button id="startBtn" disabled>START SESSION</button>
+                    <div class="quick-controls">
+                        <div class="segmented" role="radiogroup" aria-label="Countdown length">
+                            <button type="button" class="seg" role="radio" data-seconds="3">3s</button>
+                            <button type="button" class="seg" role="radio" data-seconds="5">5s</button>
+                            <button type="button" class="seg" role="radio" data-seconds="10">10s</button>
+                        </div>
+                        <button type="button" id="muteBtn" class="icon-btn" aria-pressed="false" aria-label="Mute booth sounds" title="Mute booth sounds">
+                            <svg class="icon-sound" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path class="wave" d="M15.5 9a4 4 0 0 1 0 6"/><path class="wave" d="M18 6.5a7.5 7.5 0 0 1 0 11"/><path class="slash" d="M15.5 9.5l5 5M20.5 9.5l-5 5"/></svg>
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>
 
         <!-- Photo Selection -->
         <div id="selectionScreen" class="screen">
-            <div class="logo-container" style="max-width: 200px">
+            <div class="logo-container logo-small">
                 <img src="assets/booth-logo.png" alt="Lock In logo" width="3840" height="2160" loading="lazy" decoding="async" />
             </div>
             <div class="tagline">Pick 4 Photos to keep</div>
@@ -78,7 +104,7 @@
         <!-- Processing -->
         <div id="processingScreen" class="screen">
             <div class="processing-title">Photosynthesizing...</div>
-            <div class="progress-container">
+            <div class="progress-container" role="progressbar" aria-label="Preparing frames" aria-valuemin="0" aria-valuemax="100">
                 <div id="progressBar" class="progress-bar"></div>
             </div>
         </div>
@@ -87,86 +113,56 @@
         <div id="frameSelection" class="screen">
             <div id="frameTimer" class="sequence-timer">60s</div>
             <div id="frameGrid" class="frame-grid"></div>
-            <button
-                id="finalizeBtn"
-                disabled
-                onclick="generateFinal()"
-                style="margin-top: 30px"
-            >
-                FINALIZE & PRINT
-            </button>
-        </div>
-
-        <!-- Replay Processing Screen -->
-        <div id="replayProcessingScreen" class="screen">
-            <div class="processing-title">Compositing Replay Strip...</div>
-            <div class="progress-container">
-                <div id="replayProgressBar" class="progress-bar"></div>
-            </div>
-            <div id="replayStatus" class="tagline" style="margin-top: 20px;">Preparing video...</div>
+            <button id="finalizeBtn" class="finalize-btn" disabled onclick="generateFinal()">FINALIZE & PRINT</button>
         </div>
 
         <!-- Mobile Replay Screen (shown when ?replay= is in URL) -->
         <div id="replayScreen" class="screen">
-            <div class="logo-container" style="max-width: 280px">
+            <div class="logo-container logo-medium">
                 <img src="assets/booth-logo.png" alt="Lock In logo" width="3840" height="2160" loading="eager" decoding="async" fetchpriority="high" />
             </div>
             <div class="tagline">Your Moving Photobooth Strip</div>
             <div class="video-wrapper">
-                <video id="replayVideo" playsinline muted loop autoplay controls poster="assets/booth-logo.png" style="width: 100%; height: auto; max-height: 55vh; border-radius: 24px; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25); border: 8px solid white; display: block; margin: 0 auto;"></video>
+                <video id="replayVideo" playsinline muted loop autoplay controls poster="assets/booth-logo.png"></video>
+                <div id="replayLoading" class="video-loading" role="status">Loading your strip</div>
             </div>
-            <div style="display: flex; flex-direction: column; gap: 12px; width: 100%; align-items: center; margin-top: 20px;">
+            <div class="action-stack">
                 <button id="downloadReplayBtn" type="button">DOWNLOAD VIDEO</button>
-                <a id="replayDirectLink" href="#" download="photosynthesis-booth-replay.mp4" style="display: inline-block; margin-top: 6px; color: var(--muted); font-size: 12px; text-decoration: underline;">Open raw video link</a>
+                <a id="replayDirectLink" class="quiet-link" href="#" target="_blank" rel="noopener" download="photosynthesis-booth-replay.mp4">Open raw video link</a>
                 <button class="secondary" onclick="goToBooth()">GO TO BOOTH</button>
             </div>
-            <div id="replayError" style="display: none; margin-top: 16px; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; padding: 14px 20px; border-radius: 12px; max-width: 400px; text-align: center;"></div>
+            <div id="replayError" class="error-text" role="alert" hidden></div>
         </div>
 
         <!-- Result Screen -->
         <div id="resultScreen" class="screen">
             <div class="result-container" id="finalOutput"></div>
 
-            <!-- Replay Video Preview -->
-            <div id="replayPreviewContainer" style="display: none; margin-top: 20px; width: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;">
+            <!-- Replay: fills in after the still strip is shown -->
+            <div id="replaySection" class="replay-section" hidden>
                 <div class="tagline">Your Moving Photobooth Strip</div>
-                <video id="replayPreview" playsinline muted loop autoplay controls style="max-height: 60vh; width: auto; max-width: 100%; height: auto; border-radius: 12px; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25); display: block; margin-left: auto; margin-right: auto;"></video>
+                <video id="replayPreview" playsinline muted loop autoplay controls hidden></video>
+                <div id="replayPending" class="replay-pending">
+                    <div class="progress-container progress-small" role="progressbar" aria-label="Compositing replay" aria-valuemin="0" aria-valuemax="100">
+                        <div id="replayProgressBar" class="progress-bar"></div>
+                    </div>
+                    <div id="replayStatus" class="replay-status" role="status">Preparing video...</div>
+                    <button id="retryUploadBtn" type="button" class="secondary" hidden onclick="retryReplayUpload()">RETRY UPLOAD</button>
+                </div>
             </div>
 
             <!-- QR Code Section -->
-            <div id="qrSection" style="display: none; margin-top: 30px; text-align: center;">
+            <div id="qrSection" class="qr-section" hidden>
                 <div class="tagline">Scan to View & Save on Mobile</div>
-                <canvas id="qrCanvas" width="512" height="512" style="max-width: 100%; border-radius: 16px; box-shadow: 0 15px 35px -10px rgba(0, 0, 0, 0.15);"></canvas>
-                <div class="tagline" style="margin-top: 12px; font-size: 12px;">Opens replay page with video</div>
+                <canvas id="qrCanvas" width="512" height="512"></canvas>
+                <div class="tagline qr-caption">Opens replay page with video</div>
             </div>
 
-            <div
-                style="
-                    display: flex;
-                    flex-direction: column;
-                    gap: 12px;
-                    width: 100%;
-                    align-items: center;
-                    margin-top: 20px;
-                "
-            >
-                <a
-                    id="downloadLink"
-                    href="#"
-                    download="lock-in-strip.png"
-                    style="
-                        text-decoration: none;
-                        width: 100%;
-                        display: flex;
-                        justify-content: center;
-                    "
-                >
-                    <button type="button" onclick="downloadFinalImage(); return false;">DOWNLOAD STRIP</button>
-                </a>
-                <button id="downloadVideoBtn" class="secondary" style="display: none;" onclick="downloadReplayVideo(); return false;">SAVE VIDEO</button>
-                <button class="secondary" onclick="startNewSession()">
-                    NEW SESSION
-                </button>
+            <div class="action-stack">
+                <a id="downloadLink" href="#" download="lock-in-strip.png" hidden></a>
+                <button id="downloadStripBtn" type="button" onclick="downloadFinalImage()">DOWNLOAD STRIP</button>
+                <button id="downloadVideoBtn" type="button" class="secondary" hidden onclick="downloadReplayVideo()">SAVE VIDEO</button>
+                <button type="button" class="secondary" onclick="startNewSession()">NEW SESSION</button>
             </div>
         </div>
 
@@ -174,6 +170,6 @@
 
         <!-- QR Code Library -->
         <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
-        <script src="app.js?v=20261121d"></script>
+        <script src="app.js?v=20261205b"></script>
     </body>
 </html>
