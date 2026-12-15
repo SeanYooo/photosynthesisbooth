@@ -70,21 +70,22 @@ const FRAME_THUMB_DIR = "frames/thumbs/";
 // no other wiring required. Set an explicit `slug` only if you need the
 // filename to differ from the auto-generated one (e.g. to avoid a
 // collision, or to keep an existing filename when renaming a frame).
+// Set `overlay: false` when a frame has no overlay PNG, so it isn't requested.
 const FRAMES = [
     { name: "Lucky Green" },
-    { name: "Midnight Sky" },
-    { name: "Cloud Dancer" },
-    { name: "Pacific Breeze" },
+    { name: "Midnight Sky", overlay: false },
+    { name: "Cloud Dancer", overlay: false },
+    { name: "Pacific Breeze", overlay: false },
     { name: "Kanibalismo II" },
     { name: "Eternal Sunshine" },
     { name: "Urban Steel" },
     { name: "Pastel Pony" },
     { name: "Dream Atlas" },
     { name: "Static & Stars" },
-    { name: "Neon Summer" },
+    { name: "Neon Summer", overlay: false },
     { name: "IVOS" },
     { name: "Chrome Forever" },
-    { name: "Stay Grounded" },
+    { name: "Stay Grounded", overlay: false },
     { name: "Lost & Found Season" },
     { name: "Citrus Punch" },
     { name: "Midnight Sun" },
@@ -99,7 +100,7 @@ const FRAMES = [
     { name: "Snorkle" },
     { name: "Y2K Wallpaper" },
     { name: "Stars" },
-    { name: "Bleed Crimson" },
+    { name: "Bleed Crimson", overlay: false },
     { name: "Luxe Velvet" },
 ];
 
@@ -272,6 +273,23 @@ function replayUrlFromPublicId(publicId) {
 }
 
 /**
+ * Returns the URL only if it is a video in this booth's own Cloudinary
+ * account, otherwise null. Without this check, anyone could craft a link that
+ * plays their own video on this page.
+ */
+function trustedReplayUrl(value) {
+    const cloudName = window.CLOUDINARY_CLOUD_NAME || CLOUDINARY_CLOUD_NAME;
+    try {
+        const url = new URL(value); // also resolves any ../ before the check
+        const isOurs = url.origin === 'https://res.cloudinary.com'
+            && url.pathname.startsWith(`/${cloudName}/video/upload/`);
+        return isOurs ? url.href : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+/**
  * Check for ?replay= query parameter on page load and show mobile replay view.
  * This runs before any other initialization.
  */
@@ -288,7 +306,7 @@ function replayUrlFromPublicId(publicId) {
     if (replayUrl) {
         // Show the dedicated replay screen
         showScreen('replayScreen');
-        setupMobileReplayView(decodeURIComponent(replayUrl));
+        setupMobileReplayView(replayUrl); // URLSearchParams already decoded it
         return;
     }
 })();
@@ -305,12 +323,7 @@ function setupMobileReplayView(videoUrl) {
     const errorDiv = document.getElementById('replayError');
     const loadingEl = document.getElementById('replayLoading');
 
-    // Only accept http(s) video URLs from the query string
-    let safeUrl = null;
-    try {
-        const parsed = new URL(videoUrl);
-        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') safeUrl = parsed.href;
-    } catch (_) { /* invalid */ }
+    const safeUrl = trustedReplayUrl(videoUrl);
     if (!safeUrl) {
         loadingEl.hidden = true;
         downloadBtn.disabled = true;
@@ -535,7 +548,10 @@ async function loadFrameAssets(frame) {
     const basePath = `${FRAME_ASSET_DIR}${slug}-base.png`;
     const overlayPath = `${FRAME_ASSET_DIR}${slug}-overlay.png`;
 
-    const [base, overlay] = await Promise.all([loadImage(basePath), loadImage(overlayPath)]);
+    const [base, overlay] = await Promise.all([
+        loadImage(basePath),
+        frame.overlay === false ? null : loadImage(overlayPath),
+    ]);
 
     if (!base) {
         console.warn(
@@ -581,7 +597,10 @@ async function getFrameThumb(frame) {
     const basePath = `${FRAME_THUMB_DIR}${slug}.webp`;
     const overlayPath = `${FRAME_THUMB_DIR}${slug}-overlay.webp`;
     if (frameAssetCache.has(basePath)) return frameAssetCache.get(basePath);
-    let [base, overlay] = await Promise.all([loadImage(basePath), loadImage(overlayPath)]);
+    let [base, overlay] = await Promise.all([
+        loadImage(basePath),
+        frame.overlay === false ? null : loadImage(overlayPath),
+    ]);
     if (!base) {
         // fallback: build thumbs from the full assets
         const full = await getFrameAssets(frame);
@@ -2095,7 +2114,10 @@ function renderQRCode(url) {
         setTimeout(() => {
             const qrCanvas = tempDiv.querySelector('canvas');
             if (qrCanvas) {
-                ctx.drawImage(qrCanvas, 0, 0, canvas.width, canvas.height);
+                // Scanners need a blank margin of about 4 modules around the code
+                const margin = Math.round(canvas.width * 0.1);
+                const size = canvas.width - margin * 2;
+                ctx.drawImage(qrCanvas, margin, margin, size, size);
             }
             tempDiv.remove();
             canvas.style.display = 'block';

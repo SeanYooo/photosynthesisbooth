@@ -14,7 +14,7 @@ A photo booth that runs in the browser. It takes six shots, you pick four, choos
 
 ## Background
 
-PHOTOSYNTHESIS was made by LOCK IN, my senior high school group, for our entrepreneurship class. We sold around 50 strips, each with a soft copy and a print on photo paper, then brought the project to P-VALUE Club before we graduated. In December 2026, the club's next batch of members added a frame of their own and used it to run a photo booth at the school's Caravan.
+PHOTOSYNTHESIS was made by LOCK IN, my senior high school group, for our entrepreneurship class. We sold each strip as a soft copy and a print on photo paper, then brought the project to P-VALUE Club before we graduated. In December 2026, the club's next batch of members added a frame of their own and used it to run a photo booth at the school's Caravan.
 
 ## Features
 
@@ -78,7 +78,7 @@ Open http://localhost:8000. The camera needs `localhost` or HTTPS, so opening `i
 
 3. **Add a frame.** Add `{ name: "Your Frame" }` to `FRAMES` in `app.js`, then add these files:
    - `frames/your-frame-base.png` (1600×4800)
-   - `frames/your-frame-overlay.png` (optional, drawn over the photos)
+   - `frames/your-frame-overlay.png` (optional, drawn over the photos). If there isn't one, use `{ name: "Your Frame", overlay: false }`
    - `frames/thumbs/your-frame.webp` and `your-frame-overlay.webp` (400×1200 previews)
 
 ## Credits
