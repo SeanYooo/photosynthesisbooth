@@ -47,6 +47,18 @@ const VIDEO_MIME = (() => {
 })();
 const VIDEO_EXT = VIDEO_MIME.startsWith('video/mp4') ? 'mp4' : 'webm';
 const UPLOAD_TIMEOUT_MS = 60000;
+// Result screen resets itself after this long with no taps/keys (so the next
+// guest never finds the last guest's strip and QR). The last
+// RESULT_RESET_WARNING_SECONDS show a countdown banner with a STAY button.
+// The clock pauses while an upload is running.
+const RESULT_IDLE_SECONDS = 60;
+const RESULT_RESET_WARNING_SECONDS = 15;
+// Frame picker: tapping a frame tops the timer back up to at least this.
+const FRAME_TAP_MIN_SECONDS = 20;
+const FRAME_TIMER_WARNING_SECONDS = 10;
+// Keys that start a session from the live stage: Space/Enter plus what
+// presentation clickers (PageUp/PageDown/arrows) and phone-shutter remotes send.
+const SHUTTER_KEYS = new Set([" ", "Enter", "PageDown", "PageUp", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "AudioVolumeUp", "MediaPlayPause"]);
 const PUBLIC_BOOTH_URL = 'https://seanyooo.github.io/photosynthesisbooth/';
 const BOOTH_URL = window.location.protocol.startsWith('http')
     ? `${window.location.origin}${window.location.pathname}`
@@ -71,6 +83,9 @@ const FRAME_THUMB_DIR = "frames/thumbs/";
 // filename to differ from the auto-generated one (e.g. to avoid a
 // collision, or to keep an existing filename when renaming a frame).
 // Set `overlay: false` when a frame has no overlay PNG, so it isn't requested.
+// Mark one entry `default: true` (e.g. your event's own frame) to have it
+// preselected in the picker and used if the guest lets the timer run out;
+// otherwise the first frame is the default.
 const FRAMES = [
     { name: "Lucky Green" },
     { name: "Midnight Sky", overlay: false },
@@ -103,6 +118,7 @@ const FRAMES = [
     { name: "Bleed Crimson", overlay: false },
     { name: "Luxe Velvet" },
 ];
+const DEFAULT_FRAME = FRAMES.find((f) => f.default) || FRAMES[0];
 
 const PHOTOS_PER_SESSION = 6;
 const PHOTOS_TO_KEEP = 4;
@@ -131,6 +147,15 @@ let uploadController = null;
 let replayVideoBlob = null;
 let replayCloudinaryUrl = null;
 
+// Sharing (QR): nothing is uploaded until the guest says yes.
+let stripPhotoBlob = null; // JPEG of the finished strip, for the phone page
+let stripPhotoSettled = false; // JPEG encode finished (stripPhotoBlob may still be null)
+let uploadConsent = null; // null = not asked yet, true / false = guest's answer
+let replayRenderSettled = false; // moving strip finished, failed, or unsupported
+let uploading = false;
+let uploaded = { photo: null, video: null }; // { url, publicId } once uploaded
+let frameTimeLeft = 0;
+
 // Frame preview thumbs, keyed by thumb path -> { base, overlay } (small; kept).
 const frameAssetCache = new Map();
 // Full-size 1600x4800 frame PNGs decode to ~30 MB each, so only the most
@@ -140,8 +165,6 @@ const FULL_FRAME_CACHE_LIMIT = 2;
 
 const video = document.getElementById("video");
 const canvas = document.getElementById("canvas");
-const captureCanvas = document.createElement("canvas");
-const captureCtx = captureCanvas.getContext("2d");
 
 if (window.location.protocol === "file:") {
     console.warn("Opening index.html directly from disk is not supported for camera-based features.");
@@ -254,35 +277,43 @@ const boothAudio = (() => {
 })();
 
 /**
- * Same Cloudinary video, delivered with Content-Disposition: attachment so
- * opening it downloads a real file named photosynthesis-replay.mp4. Non-Cloudinary
- * URLs are returned unchanged.
+ * Same Cloudinary file, delivered with Content-Disposition: attachment so
+ * opening it downloads a real file called `<name>.<ext>`. Works for the video
+ * (keeps its f_mp4,q_auto transformation) and the photo. Other URLs are
+ * returned unchanged.
  */
-function cloudinaryAttachmentUrl(url) {
-    if (!/^https:\/\/res\.cloudinary\.com\/[^/]+\/video\/upload\//.test(url)) return url;
-    if (url.includes('/video/upload/f_mp4,q_auto/')) {
-        return url.replace('/video/upload/f_mp4,q_auto/', '/video/upload/f_mp4,q_auto,fl_attachment:photosynthesis-replay/');
-    }
-    return url.replace('/video/upload/', '/video/upload/fl_attachment:photosynthesis-replay/');
+function cloudinaryAttachmentUrl(url, name) {
+    const m = url.match(/^(https:\/\/res\.cloudinary\.com\/[^/]+\/(?:video|image)\/upload\/)(f_mp4,q_auto\/)?/);
+    if (!m) return url;
+    const transform = m[2] ? `f_mp4,q_auto,fl_attachment:${name}/` : `fl_attachment:${name}/`;
+    return m[1] + transform + url.slice(m[0].length);
 }
 
-/** Cloudinary delivery URL for a public ID (MP4, auto quality). */
+function cloudName() {
+    return window.CLOUDINARY_CLOUD_NAME || CLOUDINARY_CLOUD_NAME;
+}
+
+/** Cloudinary delivery URL for a video public ID (MP4, auto quality). */
 function replayUrlFromPublicId(publicId) {
-    const cloudName = window.CLOUDINARY_CLOUD_NAME || CLOUDINARY_CLOUD_NAME;
-    return `https://res.cloudinary.com/${cloudName}/video/upload/f_mp4,q_auto/${publicId}.mp4`;
+    return `https://res.cloudinary.com/${cloudName()}/video/upload/f_mp4,q_auto/${publicId}.mp4`;
+}
+
+/** Cloudinary delivery URL for a photo-strip public ID (JPEG). */
+function photoUrlFromPublicId(publicId) {
+    return `https://res.cloudinary.com/${cloudName()}/image/upload/${publicId}.jpg`;
 }
 
 /**
- * Returns the URL only if it is a video in this booth's own Cloudinary
- * account, otherwise null. Without this check, anyone could craft a link that
- * plays their own video on this page.
+ * Returns the URL only if it is a `type` ('video' or 'image') in this booth's
+ * own Cloudinary account, otherwise null. Without this check, anyone could
+ * craft a link that shows their own video or picture on this page.
  */
-function trustedReplayUrl(value) {
-    const cloudName = window.CLOUDINARY_CLOUD_NAME || CLOUDINARY_CLOUD_NAME;
+function trustedMediaUrl(value, type) {
+    if (!value) return null;
     try {
         const url = new URL(value); // also resolves any ../ before the check
         const isOurs = url.origin === 'https://res.cloudinary.com'
-            && url.pathname.startsWith(`/${cloudName}/video/upload/`);
+            && url.pathname.startsWith(`/${cloudName()}/${type}/upload/`);
         return isOurs ? url.href : null;
     } catch (_) {
         return null;
@@ -290,25 +321,23 @@ function trustedReplayUrl(value) {
 }
 
 /**
- * Check for ?replay= query parameter on page load and show mobile replay view.
- * This runs before any other initialization.
+ * Phone page for a scanned QR. Runs before any other initialization.
+ *   ?r=<video id>&p=<photo id>   (either may be missing)
+ *   ?replay=<full video url>     (older QR codes)
  */
 (function initMobileReplayOnLoad() {
     const params = new URLSearchParams(window.location.search);
-    const shortId = params.get('r');
-    if (shortId !== null) {
-        showScreen('replayScreen');
-        // Invalid IDs fall through to setupMobileReplayView's "broken link" state
-        setupMobileReplayView(PUBLIC_ID_PATTERN.test(shortId) ? replayUrlFromPublicId(shortId) : '');
-        return;
-    }
-    const replayUrl = params.get('replay');
-    if (replayUrl) {
-        // Show the dedicated replay screen
-        showScreen('replayScreen');
-        setupMobileReplayView(replayUrl); // URLSearchParams already decoded it
-        return;
-    }
+    const videoId = params.get('r');
+    const photoId = params.get('p');
+    const legacyVideo = params.get('replay');
+    if (videoId === null && photoId === null && !legacyVideo) return;
+
+    // '' = present but invalid, so the page shows its "broken link" state
+    const fromId = (id, toUrl) => (id === null ? null : PUBLIC_ID_PATTERN.test(id) ? toUrl(id) : '');
+    const videoUrl = videoId !== null ? fromId(videoId, replayUrlFromPublicId) : legacyVideo || null;
+    showScreen('replayScreen');
+    // URLSearchParams has already decoded ?replay=, so no extra decoding here
+    setupMobileReplayView(videoUrl, fromId(photoId, photoUrlFromPublicId));
 })();
 
 function goToBooth() {
@@ -316,94 +345,111 @@ function goToBooth() {
     window.location.href = BOOTH_URL;
 }
 
-function setupMobileReplayView(videoUrl) {
+function setupMobileReplayView(rawVideoUrl, rawPhotoUrl) {
+    const videoUrl = trustedMediaUrl(rawVideoUrl, 'video');
+    const photoUrl = trustedMediaUrl(rawPhotoUrl, 'image');
     const replayVideo = document.getElementById('replayVideo');
-    const downloadBtn = document.getElementById('downloadReplayBtn');
+    const videoBtn = document.getElementById('downloadReplayBtn');
+    const photoBtn = document.getElementById('downloadPhotoBtn');
     const directLink = document.getElementById('replayDirectLink');
     const errorDiv = document.getElementById('replayError');
     const loadingEl = document.getElementById('replayLoading');
-
-    const safeUrl = trustedReplayUrl(videoUrl);
-    if (!safeUrl) {
-        loadingEl.hidden = true;
-        downloadBtn.disabled = true;
-        directLink.hidden = true;
-        errorDiv.textContent = 'This replay link looks broken. Ask for a new QR code at the booth.';
+    const showError = (text) => {
+        errorDiv.textContent = text;
         errorDiv.hidden = false;
+    };
+
+    if (!videoUrl && !photoUrl) {
+        showError('This link looks broken. Ask for a new QR code at the booth.');
         return;
     }
-    videoUrl = safeUrl;
 
-    // Set up video
-    replayVideo.src = videoUrl;
+    if (photoUrl) {
+        const img = document.getElementById('replayPhoto');
+        document.getElementById('replayPhotoWrap').hidden = false;
+        img.onerror = () => {
+            document.getElementById('replayPhotoWrap').hidden = true;
+            photoBtn.hidden = true;
+            showError("We couldn't load your photo. The link may have expired. Ask for a new QR code.");
+        };
+        img.src = photoUrl;
+        setupSaveButton(photoBtn, photoUrl, { filename: 'photosynthesis-strip.jpg', type: 'image/jpeg', label: 'SAVE PHOTO' });
+    }
 
-    replayVideo.onloadeddata = () => {
-        loadingEl.hidden = true;
-        replayVideo.play().catch(() => {
-            // Autoplay may be blocked, controls are available
-            console.log('Autoplay prevented, user can tap play');
-        });
-    };
+    if (videoUrl) {
+        document.getElementById('replayVideoWrap').hidden = false;
+        replayVideo.src = videoUrl;
+        replayVideo.onloadeddata = () => {
+            loadingEl.hidden = true;
+            replayVideo.play().catch(() => { /* autoplay blocked: controls are there */ });
+        };
+        replayVideo.onerror = () => {
+            loadingEl.hidden = true;
+            document.getElementById('replayVideoWrap').hidden = true;
+            videoBtn.hidden = true;
+            showError("We couldn't load the video. The link may have expired. Try the raw video link below, or ask for a new QR code.");
+        };
+        setupSaveButton(videoBtn, videoUrl, { filename: 'photosynthesis-replay.mp4', type: 'video/mp4', label: 'SAVE VIDEO' });
+        // The photo is the main download when both are there
+        videoBtn.classList.toggle('secondary', !!photoUrl);
+        directLink.href = videoUrl;
+        directLink.hidden = false;
+    }
+}
 
-    replayVideo.onerror = () => {
-        loadingEl.hidden = true;
-        errorDiv.textContent = "We couldn't load this video. The link may have expired. Try the raw video link below, or ask for a new QR code.";
-        errorDiv.hidden = false;
-    };
-
-    // Download. Two mobile-safe paths, both started synchronously inside the
-    // tap (mobile browsers block downloads/share sheets that start after an
-    // await or that use a blob URL revoked too early):
-    //  1. Phones with the Web Share API: share the prefetched file, so iOS
-    //     offers "Save Video" (to Photos) and Android offers its save targets.
-    //  2. Everywhere else, or if sharing isn't possible: open Cloudinary's
-    //     fl_attachment URL, which the server sends as a real file download
-    //     (Content-Disposition: attachment) — no blob needed.
-    const attachmentUrl = cloudinaryAttachmentUrl(videoUrl);
-    const isTouchDevice = window.matchMedia?.('(pointer: coarse)').matches;
-    let videoFile = null;
-    if (isTouchDevice && navigator.canShare) {
+/**
+ * Wires a SAVE button for a Cloudinary file. Two mobile-safe paths, both
+ * started synchronously inside the tap (mobile browsers block downloads and
+ * share sheets that start after an await):
+ *  1. Phones with the Web Share API: share the prefetched file, so iOS offers
+ *     "Save Image"/"Save Video" (to Photos) and Android offers its save targets.
+ *  2. Everywhere else, or if sharing isn't possible: open Cloudinary's
+ *     fl_attachment URL, which downloads as a real file (no blob needed).
+ */
+function setupSaveButton(btn, url, { filename, type, label }) {
+    const attachmentUrl = cloudinaryAttachmentUrl(url, filename.replace(/\.[^.]+$/, ''));
+    let file = null;
+    if (window.matchMedia?.('(pointer: coarse)').matches && navigator.canShare) {
         // Prefetch (~1 MB) so the share sheet can open instantly on tap.
-        fetchWithTimeout(videoUrl, {}, UPLOAD_TIMEOUT_MS)
+        fetchWithTimeout(url, {}, UPLOAD_TIMEOUT_MS)
             .then((r) => (r.ok ? r.blob() : null))
             .then((blob) => {
                 if (!blob) return;
-                const file = new File([blob], 'photosynthesis-replay.mp4', { type: 'video/mp4' });
-                if (navigator.canShare({ files: [file] })) videoFile = file;
+                const candidate = new File([blob], filename, { type });
+                if (navigator.canShare({ files: [candidate] })) file = candidate;
             })
             .catch(() => { /* fall back to the attachment download */ });
     }
 
-    const resetDownloadBtn = (text, ms) => {
-        downloadBtn.textContent = text;
+    const resetBtn = (text, ms) => {
+        btn.textContent = text;
         setTimeout(() => {
-            downloadBtn.disabled = false;
-            downloadBtn.textContent = 'DOWNLOAD VIDEO';
+            btn.disabled = false;
+            btn.textContent = label;
         }, ms);
     };
 
-    downloadBtn.onclick = () => {
-        downloadBtn.disabled = true;
-        if (videoFile) {
-            navigator.share({ files: [videoFile], title: 'PHOTOSYNTHESIS replay' })
-                .then(() => resetDownloadBtn('SAVED!', 2000))
+    btn.textContent = label;
+    btn.hidden = false;
+    btn.onclick = () => {
+        btn.disabled = true;
+        if (file) {
+            navigator.share({ files: [file], title: 'PHOTOSYNTHESIS' })
+                .then(() => resetBtn('SAVED!', 2000))
                 .catch((err) => {
                     if (err?.name === 'AbortError') {
-                        resetDownloadBtn('DOWNLOAD VIDEO', 0); // guest closed the sheet
+                        resetBtn(label, 0); // guest closed the sheet
                     } else {
                         console.warn('Share failed, using direct download', err);
-                        triggerDownload(attachmentUrl, 'photosynthesis-replay.mp4');
-                        resetDownloadBtn('DOWNLOADING...', 2500);
+                        triggerDownload(attachmentUrl, filename);
+                        resetBtn('DOWNLOADING...', 2500);
                     }
                 });
             return;
         }
-        triggerDownload(attachmentUrl, 'photosynthesis-replay.mp4');
-        resetDownloadBtn('DOWNLOADING...', 2500);
+        triggerDownload(attachmentUrl, filename);
+        resetBtn('DOWNLOADING...', 2500);
     };
-
-    // Direct link fallback
-    directLink.href = videoUrl;
 }
 
 function showScreen(id) {
@@ -423,32 +469,19 @@ function stopCamera() {
     }
 }
 
-async function capturePhotoSource() {
-    const videoTrack = cameraStream?.getVideoTracks?.()[0];
-
-    if (typeof window.ImageCapture !== "undefined" && videoTrack) {
-        try {
-            const imageCapture = new ImageCapture(videoTrack);
-            const blob = await imageCapture.takePhoto();
-            const objectUrl = URL.createObjectURL(blob);
-            createdObjectUrls.push(objectUrl);
-            return objectUrl;
-        } catch (err) {
-            console.warn("ImageCapture failed, falling back to canvas capture", err);
-        }
-    }
-
-    if (!video.videoWidth) throw new Error("Camera has no frame to capture");
-    captureCanvas.width = video.videoWidth;
-    captureCanvas.height = video.videoHeight;
-    captureCtx.save();
-    captureCtx.translate(captureCanvas.width, 0);
-    captureCtx.scale(-1, 1);
-    captureCtx.drawImage(video, 0, 0);
-    captureCtx.restore();
+/**
+ * Saves the still from the freeze-frame canvas, so the photo is exactly the
+ * frame the guest saw frozen, mirrored like the preview and the replay clip.
+ * (ImageCapture.takePhoto() is not used: it returns an un-mirrored image, can
+ * lag the shutter, and may differ in size/aspect from the preview.)
+ * `painted` = showFreezeFrame() already drew this shot; otherwise grab one now.
+ */
+async function capturePhotoSource(painted = false) {
+    const frame = document.getElementById("freezeFrame");
+    if (!painted && !paintMirroredFrame(frame)) throw new Error("Camera has no frame to capture");
     // Blob + object URL instead of a multi-MB base64 data URL string
-    const blob = await new Promise((resolve) => captureCanvas.toBlob(resolve, "image/jpeg", 0.95));
-    if (!blob) return captureCanvas.toDataURL("image/jpeg", 0.95);
+    const blob = await new Promise((resolve) => frame.toBlob(resolve, "image/jpeg", 0.95));
+    if (!blob) return frame.toDataURL("image/jpeg", 0.95);
     const objectUrl = URL.createObjectURL(blob);
     createdObjectUrls.push(objectUrl);
     return objectUrl;
@@ -500,24 +533,43 @@ function showBoothError(message) {
     el.hidden = !message;
 }
 
-function startFrameSelectionTimer() {
-    let timeLeft = FRAME_SELECTION_SECONDS;
+/** Frame picker countdown. The selected frame (preselected: DEFAULT_FRAME) is
+ *  shown in a warning for the last seconds, so the auto-pick is never a surprise. */
+function renderFrameTimer() {
     const timerEl = document.getElementById("frameTimer");
-    timerEl.innerText = `${timeLeft}s`;
-    timerEl.classList.remove("urgent");
+    const hintEl = document.getElementById("frameTimerHint");
+    timerEl.innerText = `${frameTimeLeft}s`;
+    const urgent = frameTimeLeft <= FRAME_TIMER_WARNING_SECONDS;
+    timerEl.classList.toggle("urgent", urgent);
+    hintEl.hidden = !urgent;
+    if (urgent) {
+        const frame = selectedFrame || DEFAULT_FRAME;
+        hintEl.textContent = `Printing with ${frame.name} in ${frameTimeLeft}s. Tap a frame for more time.`;
+    }
+}
+
+function startFrameSelectionTimer() {
+    frameTimeLeft = FRAME_SELECTION_SECONDS;
+    renderFrameTimer();
 
     if (frameSelectionInterval) clearInterval(frameSelectionInterval);
     frameSelectionInterval = setInterval(() => {
-        timeLeft--;
-        timerEl.innerText = `${timeLeft}s`;
-        timerEl.classList.toggle("urgent", timeLeft <= 10);
-        if (timeLeft <= 0) {
+        frameTimeLeft--;
+        renderFrameTimer();
+        if (frameTimeLeft <= 0) {
             clearInterval(frameSelectionInterval);
             frameSelectionInterval = null;
-            if (!selectedFrame) selectedFrame = FRAMES[0];
+            if (!selectedFrame) selectedFrame = DEFAULT_FRAME;
             generateFinal();
         }
     }, 1000);
+}
+
+/** A guest who is still choosing gets at least FRAME_TAP_MIN_SECONDS more. */
+function extendFrameTimer() {
+    if (!frameSelectionInterval || frameTimeLeft >= FRAME_TAP_MIN_SECONDS) return;
+    frameTimeLeft = FRAME_TAP_MIN_SECONDS;
+    renderFrameTimer();
 }
 
 /**
@@ -1135,7 +1187,7 @@ document.querySelectorAll(".seg").forEach((b) => {
         if (!sessionRunning) document.getElementById("timer").textContent = String(countdownSeconds);
     });
 });
-document.querySelector(".segmented").addEventListener("keydown", (e) => {
+document.querySelector(".quick-controls .segmented").addEventListener("keydown", (e) => {
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
     e.preventDefault();
     const idx = COUNTDOWN_OPTIONS.indexOf(countdownSeconds);
@@ -1153,6 +1205,22 @@ document.getElementById("muteBtn").addEventListener("click", () => {
 syncQuickControls();
 renderPips(-1);
 
+/* Space / a Bluetooth clicker starts the session from the live stage, so the
+ * guests posing don't have to reach the laptop. Keys that already mean
+ * something where focus is (typing a caption, arrow keys in a segmented
+ * control, Space/Enter on a focused button) are left alone. */
+document.addEventListener("keydown", (e) => {
+    if (!SHUTTER_KEYS.has(e.key) || e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (!document.getElementById("booth").classList.contains("active")) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest("input, textarea, select, .segmented")) return;
+    if ((e.key === " " || e.key === "Enter") && target?.closest("button, a, [role=radio], [role=checkbox]")) return;
+    const startBtn = document.getElementById("startBtn");
+    if (startBtn.disabled || sessionRunning) return;
+    e.preventDefault();
+    startBtn.click();
+});
+
 function triggerFlash() {
     const flash = document.getElementById("flash");
     flash.classList.remove("active");
@@ -1166,19 +1234,28 @@ function triggerFlash() {
     });
 }
 
-/** Paints the current (mirrored) preview frame into the freeze-frame layer. */
-function showFreezeFrame() {
-    const freeze = document.getElementById("freezeFrame");
-    if (!video.videoWidth) return;
-    freeze.width = video.videoWidth;
-    freeze.height = video.videoHeight;
-    const ctx = freeze.getContext("2d");
+/** Draws the current camera frame, mirrored like the preview, into `target`.
+ *  Returns false if the camera has no frame yet. */
+function paintMirroredFrame(target) {
+    if (!video.videoWidth) return false;
+    target.width = video.videoWidth;
+    target.height = video.videoHeight;
+    const ctx = target.getContext("2d");
     ctx.save();
-    ctx.translate(freeze.width, 0);
+    ctx.translate(target.width, 0);
     ctx.scale(-1, 1);
     ctx.drawImage(video, 0, 0);
     ctx.restore();
+    return true;
+}
+
+/** Freezes the current preview frame on stage. Returns true if a frame was
+ *  painted (capturePhotoSource() then saves that same frame as the still). */
+function showFreezeFrame() {
+    const freeze = document.getElementById("freezeFrame");
+    if (!paintMirroredFrame(freeze)) return false;
     freeze.classList.add("show");
+    return true;
 }
 
 function hideFreezeFrame() {
@@ -1236,7 +1313,7 @@ document.getElementById("startBtn").onclick = async function () {
             }
 
             // Shutter: freeze-frame first (exact moment), then flash + sound
-            showFreezeFrame();
+            const froze = showFreezeFrame();
             triggerFlash();
             boothAudio.shutter();
             timerEl.classList.add("timer-success");
@@ -1245,12 +1322,12 @@ document.getElementById("startBtn").onclick = async function () {
 
             let photoSource;
             try {
-                photoSource = await capturePhotoSource();
+                photoSource = await capturePhotoSource(froze);
             } catch (err) {
-                // One quick retry before giving up on this shot
+                // One quick retry (grabs a fresh frame) before giving up on this shot
                 console.warn("Capture failed, retrying", err);
                 await sleep(150);
-                photoSource = await capturePhotoSource();
+                photoSource = await capturePhotoSource(false);
             }
             const videoBlob = await stopVideoRecording();
             if (token !== sessionToken) return;
@@ -1419,9 +1496,16 @@ function setupSelection() {
             } else if (selectedPhotoIndices.length < PHOTOS_TO_KEEP) {
                 selectedPhotoIndices.push(idx);
             }
-            const isSelected = selectedPhotoIndices.includes(idx);
-            div.classList.toggle("selected", isSelected);
-            div.setAttribute("aria-checked", String(isSelected));
+            // Badges show each pick's position in the strip (tap order), and
+            // renumber when a pick is removed.
+            [...grid.children].forEach((card, cardIdx) => {
+                const order = selectedPhotoIndices.indexOf(cardIdx) + 1;
+                card.classList.toggle("selected", order > 0);
+                card.setAttribute("aria-checked", String(order > 0));
+                card.setAttribute("aria-label", order > 0 ? `Photo ${cardIdx + 1}, strip position ${order}` : `Photo ${cardIdx + 1}`);
+                if (order > 0) card.dataset.order = String(order);
+                else delete card.dataset.order;
+            });
             const btn = document.getElementById("confirmPhotosBtn");
             btn.disabled = selectedPhotoIndices.length !== PHOTOS_TO_KEEP;
             btn.innerText = `LOCK IN PHOTOS (${selectedPhotoIndices.length}/${PHOTOS_TO_KEEP})`;
@@ -1503,8 +1587,7 @@ document.getElementById("confirmPhotosBtn").onclick = async function () {
         info.appendChild(nameEl);
 
         card.appendChild(info);
-        card.onclick = () => {
-            if (finalizing) return;
+        const selectCard = () => {
             selectedFrame = frame;
             document.querySelectorAll(".frame-card").forEach((c) => {
                 c.classList.remove("selected");
@@ -1514,10 +1597,19 @@ document.getElementById("confirmPhotosBtn").onclick = async function () {
             card.setAttribute("aria-checked", "true");
             document.getElementById("finalizeBtn").disabled = false;
         };
+        card.onclick = () => {
+            if (finalizing) return;
+            selectCard();
+            extendFrameTimer();
+            renderFrameTimer();
+        };
         card.onkeydown = activateOnKey;
 
         grid.appendChild(card);
         observer.observe(card);
+        // Start with the default frame visibly chosen: FINALIZE works at once,
+        // and the timer's auto-pick is the frame the guest can already see.
+        if (frame === DEFAULT_FRAME) selectCard();
 
         // Preview: draw base thumb, then the user's 4 photos, then the overlay
         // thumb — the same layer order as generateFinal() so overlay art that
@@ -1563,7 +1655,7 @@ document.getElementById("confirmPhotosBtn").onclick = async function () {
 
 async function drawToCanvas(cnv, frame, photos) {
     const tCtx = cnv.getContext("2d");
-    const selectedFrame = frame || FRAMES[0];
+    const selectedFrame = frame || DEFAULT_FRAME;
     const { base: bImg, overlay: tImg } = await getFrameAssets(selectedFrame);
 
     tCtx.fillStyle = "white";
@@ -1662,7 +1754,7 @@ async function generateFinal() {
         const photoImgs = await Promise.all(
             selectedPhotoIndices.map((i) => loadImage(capturedPhotos[i].still))
         );
-        const selectedFrameData = selectedFrame || FRAMES[0];
+        const selectedFrameData = selectedFrame || DEFAULT_FRAME;
         const finalCanvas = document.createElement("canvas");
         finalCanvas.width = SLOT.canvasWidth;
         finalCanvas.height = SLOT.canvasHeight;
@@ -1689,10 +1781,22 @@ async function generateFinal() {
         downloadLink.href = url;
         downloadLink.download = "photosynthesis-strip.png";
         document.getElementById("downloadStripBtn").disabled = false;
+        document.getElementById("printStripBtn").disabled = false;
 
         // Show the still immediately; the replay + QR fill in below it.
         showScreen("resultScreen");
+        resultIdle.start();
+        showSharePrompt();
         processReplayStrip(); // intentionally not awaited
+
+        // Smaller JPEG copy of the strip for the phone page (only uploaded if
+        // the guest asks for a QR code).
+        const jpeg = await new Promise((resolve) => finalCanvas.toBlob(resolve, "image/jpeg", 0.9));
+        if (token !== sessionToken) return;
+        stripPhotoBlob = jpeg;
+        stripPhotoSettled = true;
+        finalCanvas.width = finalCanvas.height = 0;
+        maybeStartUpload();
     } catch (err) {
         console.error("Final generation failed", err);
         const output = document.getElementById("finalOutput");
@@ -1702,11 +1806,27 @@ async function generateFinal() {
         msg.textContent = "We couldn't generate your strip. Tap New Session to try again.";
         output.appendChild(msg);
         document.getElementById("downloadStripBtn").disabled = true;
+        document.getElementById("printStripBtn").disabled = true;
         btn.disabled = false;
         btn.innerText = "FINALIZE & PRINT";
         finalizing = false;
         showScreen("resultScreen");
+        resultIdle.start();
     }
+}
+
+/**
+ * Prints two copies of the strip side by side on one 4x6 sheet (the usual
+ * booth print: cut down the middle for two 2x6 strips). The layout lives in
+ * the @media print rules for #printSheet in style.css.
+ */
+async function printStrip() {
+    const href = document.getElementById("downloadLink").href;
+    if (!href || href === window.location.href || href.endsWith("#")) return;
+    const imgs = [...document.querySelectorAll("#printSheet img")];
+    imgs.forEach((img) => { img.src = href; });
+    await Promise.all(imgs.map((img) => img.decode().catch(() => {})));
+    window.print();
 }
 
 function downloadFinalImage() {
@@ -2017,10 +2137,10 @@ async function generateReplayStrip(selectedIndices, frame, token = sessionToken)
             ctx.drawImage(frameAssets.overlay, 0, 0, canvas.width, canvas.height);
         }
 
-        // Update progress (compositing = first 70% of the bar; upload = the rest)
+        // Update progress (the bar tracks compositing only; upload status is in the share panel)
         if (frameIdx % 6 === 0) {
             const frac = Math.min(1, (performance.now() - startTime) / CLIP_DURATION_MS);
-            setReplayProgress(frac * 70, `Compositing ${Math.round(frac * 100)}%`);
+            setReplayProgress(frac * 100, `Compositing ${Math.round(frac * 100)}%`);
         }
 
         // Wait for next frame (sync to 30fps via captureStream)
@@ -2052,18 +2172,18 @@ function normalizeCloudinaryUrl(url) {
 }
 
 /**
- * Uploads video blob to Cloudinary. Returns { url, publicId }: the normalized
- * MP4 URL, and the public ID that the short QR link (?r=<id>) carries.
+ * Uploads a blob to Cloudinary (resourceType 'video' for the moving strip,
+ * 'image' for the photo strip). Returns { url, publicId }: the delivery URL
+ * (videos normalized to MP4), and the public ID the short QR link carries.
  */
-async function uploadToCloudinary(videoBlob, signal) {
-    const cloudName = window.CLOUDINARY_CLOUD_NAME || CLOUDINARY_CLOUD_NAME;
+async function uploadToCloudinary(blob, signal, resourceType = 'video') {
     const uploadPreset = window.CLOUDINARY_UPLOAD_PRESET || CLOUDINARY_UPLOAD_PRESET;
 
     const formData = new FormData();
-    formData.append('file', videoBlob);
+    formData.append('file', blob);
     formData.append('upload_preset', uploadPreset);
 
-    const response = await fetchWithTimeout(`https://api.cloudinary.com/v1_1/${cloudName}/video/upload`, {
+    const response = await fetchWithTimeout(`https://api.cloudinary.com/v1_1/${cloudName()}/${resourceType}/upload`, {
         method: 'POST',
         body: formData,
         signal,
@@ -2075,7 +2195,8 @@ async function uploadToCloudinary(videoBlob, signal) {
     }
 
     const data = await response.json();
-    return { url: normalizeCloudinaryUrl(data.secure_url), publicId: data.public_id || null };
+    const url = resourceType === 'video' ? normalizeCloudinaryUrl(data.secure_url) : data.secure_url;
+    return { url, publicId: data.public_id || null };
 }
 
 /**
@@ -2153,38 +2274,48 @@ function setSaveVideoState(state) {
     btn.textContent = state === 'preparing' ? 'PREPARING VIDEO' : 'SAVE VIDEO';
 }
 
+function canMakeReplay() {
+    return HAS_RECORDER && !!VIDEO_MIME && typeof HTMLCanvasElement.prototype.captureStream === 'function';
+}
+
 /**
- * Generates the animated strip next to the already-visible still, then
- * offers a QR code. Nothing is uploaded until the guest taps GET QR CODE. The guest can download the still the whole time;
- * SAVE VIDEO shows a preparing state until the clip exists.
+ * Generates the animated strip next to the already-visible still. The guest
+ * can download the still the whole time; SAVE VIDEO shows a preparing state
+ * until the clip exists. Uploading (for the QR) is separate: see
+ * maybeStartUpload(), which also waits for this to settle.
  */
 async function processReplayStrip() {
     const token = sessionToken;
     const section = document.getElementById('replaySection');
     const pending = document.getElementById('replayPending');
     const preview = document.getElementById('replayPreview');
-    const retryBtn = document.getElementById('retryUploadBtn');
+    const settle = () => {
+        if (token !== sessionToken) return;
+        replayRenderSettled = true;
+        maybeStartUpload();
+    };
 
-    if (!HAS_RECORDER || !VIDEO_MIME || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
-        return; // Still-only booth on this browser; nothing to show.
+    if (!canMakeReplay()) {
+        settle(); // Still-only booth on this browser; the QR carries just the photo.
+        return;
     }
 
     section.hidden = false;
     pending.hidden = false;
     preview.hidden = true;
-    retryBtn.hidden = true;
     setSaveVideoState('preparing');
     setReplayProgress(0, 'Preparing video...');
 
     let blob;
     try {
-        const selectedFrameData = selectedFrame || FRAMES[0];
+        const selectedFrameData = selectedFrame || DEFAULT_FRAME;
         blob = await generateReplayStrip(selectedPhotoIndices, selectedFrameData, token);
     } catch (err) {
         if (token !== sessionToken) return;
         console.error('Replay processing failed:', err);
         setSaveVideoState('hidden');
         setReplayProgress(null, "The moving strip couldn't be made this time. Your photo strip is ready to download.", true);
+        settle();
         return;
     }
     if (token !== sessionToken || !blob) return;
@@ -2196,86 +2327,201 @@ async function processReplayStrip() {
     preview.src = localUrl;
     preview.hidden = false;
     preview.play().catch(() => {});
-    setSaveVideoState('ready');
-
-    // Stop here: the video leaves the device only if the guest asks for a QR.
     pending.hidden = true;
-    document.getElementById('qrConsent').hidden = false;
+    setSaveVideoState('ready');
+    settle();
 }
 
-/** GET QR CODE: the guest agreed to upload, so upload and show the QR. */
-function requestReplayQR() {
-    document.getElementById('qrConsent').hidden = true;
-    document.getElementById('replayPending').hidden = false;
-    uploadReplayAndShowQR();
+/* ---- Sharing: ask first, then upload the strip (+ video) and show a QR ---- */
+
+function showSharePrompt() {
+    document.getElementById('sharePanel').hidden = false;
+    document.getElementById('uploadConsent').hidden = false;
+    document.getElementById('qrSection').hidden = true;
+    setShareStatus('');
+    document.getElementById('consentText').textContent = canMakeReplay()
+        ? "We'll upload your strip and its video so you can scan a QR code and save them. Anyone with the link can view them."
+        : "We'll upload your strip so you can scan a QR code and save it. Anyone with the link can view it.";
 }
 
-/** Uploads the replay (one automatic retry), then renders the QR. */
-async function uploadReplayAndShowQR() {
-    const token = sessionToken;
-    const pending = document.getElementById('replayPending');
+function setShareStatus(text, { busy = false, error = false, retry = false, undo = false } = {}) {
+    const textEl = document.getElementById('shareStatusText');
+    document.getElementById('shareStatus').hidden = !text;
+    textEl.textContent = text || '';
+    textEl.classList.toggle('loading-dots', busy);
+    textEl.classList.toggle('is-error', error);
     const retryBtn = document.getElementById('retryUploadBtn');
-    retryBtn.hidden = true;
-    if (!replayVideoBlob) return;
+    retryBtn.hidden = !retry;
+    retryBtn.disabled = false;
+    document.getElementById('consentUndoBtn').hidden = !undo;
+}
 
+/** The guest's answer to "Get it on your phone?". Nothing uploads without a yes. */
+function setUploadConsent(yes) {
+    uploadConsent = yes;
+    document.getElementById('uploadConsent').hidden = true;
+    if (!yes) {
+        setShareStatus('Nothing was uploaded. Your strip stays on this device.', { undo: true });
+        return;
+    }
+    setShareStatus('Getting your QR code ready', { busy: true });
+    maybeStartUpload();
+}
+
+/** Uploads once the guest said yes, the JPEG exists and the video has settled. */
+function maybeStartUpload() {
+    if (uploadConsent !== true || !replayRenderSettled || !stripPhotoSettled || uploading) return;
+    uploadShares();
+}
+
+/**
+ * Uploads whatever isn't uploaded yet (photo strip, video) with one automatic
+ * retry, then renders the QR. If only one of the two made it, the QR opens
+ * that one and RETRY UPLOAD tries the other (and redraws the QR).
+ */
+async function uploadShares() {
+    const token = sessionToken;
+    const items = [];
+    if (stripPhotoBlob) items.push({ key: 'photo', blob: stripPhotoBlob, type: 'image' });
+    if (replayVideoBlob) items.push({ key: 'video', blob: replayVideoBlob, type: 'video' });
+    const missing = () => items.filter((it) => !uploaded[it.key]);
+    if (!items.length) {
+        setShareStatus("There's nothing to upload this time. Download your strip here instead.", { error: true });
+        return;
+    }
+
+    uploading = true;
     uploadController?.abort();
     uploadController = new AbortController();
     const { signal } = uploadController;
 
-    let result = null;
     let lastErr = null;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-        setReplayProgress(75, attempt === 1 ? 'Uploading for your QR code...' : 'Slow connection, retrying upload...');
-        try {
-            result = await uploadToCloudinary(replayVideoBlob, signal);
-            lastErr = null;
-            break;
-        } catch (err) {
+    for (let attempt = 1; attempt <= 2 && missing().length; attempt++) {
+        if (attempt > 1) {
+            setShareStatus('Slow connection, retrying upload', { busy: true });
+            await sleep(1500);
             if (token !== sessionToken) return;
-            console.error(`Cloudinary upload attempt ${attempt} failed:`, err);
-            lastErr = err;
-            if (attempt < 2) await sleep(1500);
+        } else {
+            setShareStatus('Uploading for your QR code', { busy: true });
         }
+        lastErr = null;
+        await Promise.all(missing().map((it) => uploadToCloudinary(it.blob, signal, it.type)
+            .then((result) => { uploaded[it.key] = result; })
+            .catch((err) => {
+                console.error(`Cloudinary ${it.key} upload attempt ${attempt} failed:`, err);
+                lastErr = err;
+            })));
+        if (token !== sessionToken) return;
     }
-    if (token !== sessionToken) return;
+    uploading = false;
+    replayCloudinaryUrl = uploaded.video?.url || null;
+    resultIdle.poke(); // a full idle window to scan the code
 
-    if (lastErr) {
-        const timedOut = lastErr.name === 'AbortError';
-        setReplayProgress(
-            null,
+    const failed = missing().map((it) => it.key);
+    const hasQR = showShareQR();
+    if (hasQR && !failed.length) {
+        setShareStatus('');
+    } else if (!hasQR) {
+        const timedOut = lastErr?.name === 'AbortError';
+        setShareStatus(
             timedOut
-                ? 'Upload timed out, so no QR code yet. Save the video here, or retry.'
-                : "Upload failed, so no QR code yet. Save the video here, or retry.",
-            true
+                ? 'Upload timed out, so no QR code yet. Retry, or save your strip here.'
+                : 'Upload failed, so no QR code yet. Retry, or save your strip here.',
+            { error: true, retry: true }
         );
-        retryBtn.hidden = false;
-        retryBtn.disabled = false;
-        return;
+    } else {
+        setShareStatus(
+            failed.includes('photo')
+                ? "The photo didn't upload, so this QR code opens only the video. Retry to add it."
+                : "The video didn't upload, so this QR code opens only the photo. Retry to add it.",
+            { error: true, retry: true }
+        );
     }
-
-    replayCloudinaryUrl = result.url;
-    setReplayProgress(100, 'Ready');
-    pending.hidden = true;
-    showResultWithReplay(result);
 }
 
 function retryReplayUpload() {
     document.getElementById('retryUploadBtn').disabled = true;
-    uploadReplayAndShowQR();
+    uploadShares();
 }
 
 /**
- * Renders the QR for the uploaded replay. Prefers the short form
- * <booth>/?r=<public_id> (~60 chars → a sparse, fast-scanning code); falls
- * back to the legacy ?replay=<full url> if Cloudinary gave no usable ID.
+ * Renders the QR for whatever was uploaded: <booth>/?r=<video id>&p=<photo id>
+ * (short, so a sparse, fast-scanning code). A video without a usable ID falls
+ * back to the legacy ?replay=<full url>. Returns false if there's nothing to link.
  */
-function showResultWithReplay({ url, publicId }) {
-    const replayPageUrl = publicId && PUBLIC_ID_PATTERN.test(publicId)
-        ? `${PUBLIC_BOOTH_URL}?r=${publicId}`
-        : `${PUBLIC_BOOTH_URL}?replay=${encodeURIComponent(url)}`;
-    renderQRCode(replayPageUrl);
+function showShareQR() {
+    const { photo, video } = uploaded;
+    const parts = [];
+    if (video) {
+        parts.push(video.publicId && PUBLIC_ID_PATTERN.test(video.publicId)
+            ? `r=${video.publicId}`
+            : `replay=${encodeURIComponent(video.url)}`);
+    }
+    const hasPhoto = !!(photo?.publicId && PUBLIC_ID_PATTERN.test(photo.publicId));
+    if (hasPhoto) parts.push(`p=${photo.publicId}`);
+    if (!parts.length) return false;
+
+    renderQRCode(`${PUBLIC_BOOTH_URL}?${parts.join('&')}`);
+    document.getElementById('qrCaption').textContent =
+        video && hasPhoto ? 'Opens your strip and video' : video ? 'Opens your video' : 'Opens your strip';
     document.getElementById('qrSection').hidden = false;
+    return true;
 }
+
+/**
+ * Resets the result screen after RESULT_IDLE_SECONDS with no taps or keys, so
+ * the next guest never sees (or scans) the last guest's strip. The final
+ * RESULT_RESET_WARNING_SECONDS show a banner with a STAY button. The clock
+ * holds while an upload is running.
+ */
+const resultIdle = (() => {
+    let timer = null;
+    let idle = 0;
+    const banner = document.getElementById('idleBanner');
+    const text = document.getElementById('idleBannerText');
+
+    function hideBanner() {
+        banner.hidden = true;
+    }
+    function stop() {
+        clearInterval(timer);
+        timer = null;
+        idle = 0;
+        hideBanner();
+    }
+    function tick() {
+        if (!document.getElementById('resultScreen').classList.contains('active')) return stop();
+        if (uploading) return;
+        idle++;
+        const left = RESULT_IDLE_SECONDS - idle;
+        if (left <= 0) {
+            stop();
+            startNewSession();
+            return;
+        }
+        if (left <= RESULT_RESET_WARNING_SECONDS) {
+            text.textContent = `Starting a new session in ${left}s`;
+            banner.hidden = false;
+        }
+    }
+    return {
+        start() {
+            stop();
+            timer = setInterval(tick, 1000);
+        },
+        stop,
+        /** Any guest activity: restart the idle clock. */
+        poke() {
+            if (!timer) return;
+            idle = 0;
+            hideBanner();
+        },
+    };
+})();
+['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((type) => {
+    document.addEventListener(type, () => resultIdle.poke(), { capture: true, passive: true });
+});
+window.addEventListener('afterprint', () => resultIdle.poke());
 
 /**
  * Saves the replay video. Uses the local blob (instant, works offline);
@@ -2338,8 +2584,15 @@ function resetSession() {
     selectedFrame = null;
     replayVideoBlob = null;
     replayCloudinaryUrl = null;
+    stripPhotoBlob = null;
+    stripPhotoSettled = false;
+    uploadConsent = null;
+    replayRenderSettled = false;
+    uploading = false;
+    uploaded = { photo: null, video: null };
     sessionRunning = false;
     finalizing = false;
+    resultIdle.stop();
 
     // result screen
     document.getElementById('finalOutput').innerHTML = '';
@@ -2349,14 +2602,16 @@ function resetSession() {
     preview.load();
     preview.hidden = true;
     document.getElementById('replaySection').hidden = true;
-    document.getElementById('qrConsent').hidden = true;
+    document.getElementById('sharePanel').hidden = true;
     document.getElementById('qrSection').hidden = true;
+    setShareStatus('');
+    document.querySelectorAll('#printSheet img').forEach((img) => img.removeAttribute('src'));
     const qr = document.getElementById('qrCanvas');
     qr.getContext('2d').clearRect(0, 0, qr.width, qr.height);
     document.getElementById('downloadLink').setAttribute('href', '#');
     document.getElementById('downloadStripBtn').disabled = false;
+    document.getElementById('printStripBtn').disabled = false;
     setSaveVideoState('hidden');
-    document.getElementById('retryUploadBtn').hidden = true;
     setReplayProgress(0, '');
 
     // selection + frame screens (dropping canvases frees their backing stores)
@@ -2369,6 +2624,7 @@ function resetSession() {
     const finalizeBtn = document.getElementById('finalizeBtn');
     finalizeBtn.disabled = true;
     finalizeBtn.textContent = 'FINALIZE & PRINT';
+    document.getElementById('frameTimerHint').hidden = true;
     document.getElementById('progressBar').style.width = '0%';
 
     // style: every session starts on Classic with an empty caption
