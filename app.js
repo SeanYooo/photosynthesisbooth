@@ -2155,7 +2155,7 @@ function setSaveVideoState(state) {
 
 /**
  * Generates the animated strip next to the already-visible still, then
- * uploads it for the QR. The guest can download the still the whole time;
+ * offers a QR code. Nothing is uploaded until the guest taps GET QR CODE. The guest can download the still the whole time;
  * SAVE VIDEO shows a preparing state until the clip exists.
  */
 async function processReplayStrip() {
@@ -2198,7 +2198,16 @@ async function processReplayStrip() {
     preview.play().catch(() => {});
     setSaveVideoState('ready');
 
-    await uploadReplayAndShowQR();
+    // Stop here: the video leaves the device only if the guest asks for a QR.
+    pending.hidden = true;
+    document.getElementById('qrConsent').hidden = false;
+}
+
+/** GET QR CODE: the guest agreed to upload, so upload and show the QR. */
+function requestReplayQR() {
+    document.getElementById('qrConsent').hidden = true;
+    document.getElementById('replayPending').hidden = false;
+    uploadReplayAndShowQR();
 }
 
 /** Uploads the replay (one automatic retry), then renders the QR. */
@@ -2340,6 +2349,7 @@ function resetSession() {
     preview.load();
     preview.hidden = true;
     document.getElementById('replaySection').hidden = true;
+    document.getElementById('qrConsent').hidden = true;
     document.getElementById('qrSection').hidden = true;
     const qr = document.getElementById('qrCanvas');
     qr.getContext('2d').clearRect(0, 0, qr.width, qr.height);

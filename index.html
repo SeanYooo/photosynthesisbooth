@@ -4,7 +4,7 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>PHOTOSYNTHESIS | Photo Booth</title>
-        <link rel="stylesheet" href="style.css?v=20261215" />
+        <link rel="stylesheet" href="style.css?v=20261215c" />
         <meta name="description" content="Browser-based photo booth. Capture a 6-shot burst, pick 4, choose a frame, and download a printable photo strip." />
         <!-- Config (gitignored, with fallback defaults in app.js) -->
         <script src="config.js"></script>
@@ -168,6 +168,12 @@
                 </div>
             </div>
 
+            <!-- Nothing is uploaded until the guest taps this button -->
+            <div id="qrConsent" class="qr-consent" hidden>
+                <button id="getQrBtn" type="button" aria-describedby="qrNotice" onclick="requestReplayQR()">GET QR CODE</button>
+                <p id="qrNotice" class="qr-notice">This uploads your video. Anyone with the link can watch it.</p>
+            </div>
+
             <!-- QR Code Section -->
             <div id="qrSection" class="qr-section" hidden>
                 <div class="tagline">Scan to View & Save on Mobile</div>
@@ -187,6 +193,6 @@
 
         <!-- QR Code Library -->
         <script src="vendor/qrcode.min.js"></script>
-        <script src="app.js?v=20261215b"></script>
+        <script src="app.js?v=20261215c"></script>
     </body>
 </html>

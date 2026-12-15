@@ -21,7 +21,7 @@ PHOTOSYNTHESIS was made by LOCK IN, my senior high school group, for our entrepr
 - **Guided capture:** crop guide, 3, 5 or 10 second countdown, shutter sound and a freeze-frame after each shot
 - **Classic strips:** 30 frames, previewed with the guest's own photos
 - **Vintage strips:** warm black-and-white look, film grain and an optional printed caption
-- **Moving strips:** the four chosen clips play inside the frame, with a QR code for saving the video to a phone
+- **Moving strips:** the four chosen clips play inside the frame, with an optional QR code for saving the video to a phone
 - **Print-size export:** 1600×4800 PNG
 
 ## How it works
@@ -51,7 +51,7 @@ flowchart LR
 
 ## Privacy
 
-Photos stay in the browser. **Video clips don't:** when a moving strip finishes, it uploads automatically to Cloudinary so the QR code can open it, and anyone with the link can view it. Tell guests this if you run the booth at an event.
+Photos and videos stay in the browser unless the guest taps **Get QR code**. That uploads their moving strip to Cloudinary so the QR code can open it, and anyone with the link can watch it. The booth says this next to the button. Guests can still save their strip and video on the booth's device without uploading anything.
 
 ## Run it locally
 

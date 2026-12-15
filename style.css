@@ -1300,6 +1300,26 @@ button.is-loading::after {
     animation: dots 1.2s steps(4, end) infinite;
 }
 
+/* Opt-in upload: the QR only exists after the guest asks for it */
+.qr-consent {
+    margin: 30px auto 0;
+    width: 100%;
+    max-width: 320px;
+    text-align: center;
+    animation: fadeIn 0.5s var(--ease-out) both;
+}
+
+.qr-consent button {
+    width: 100%;
+}
+
+.qr-notice {
+    margin: 12px 0 0;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--muted);
+}
+
 /* QR Code Section */
 .qr-section {
     margin-top: 30px;
@@ -1363,6 +1383,7 @@ button.is-loading::after {
         max-height: 70vh;
     }
 
+    #resultScreen .qr-consent,
     #resultScreen .qr-section {
         grid-column: 3;
         grid-row: 2;
