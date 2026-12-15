@@ -3,12 +3,13 @@
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Lock In | Photo Booth</title>
-        <link rel="stylesheet" href="style.css?v=20261206" />
+        <title>PHOTOSYNTHESIS | Photo Booth</title>
+        <link rel="stylesheet" href="style.css?v=20261215" />
+        <meta name="description" content="Browser-based photo booth. Capture a 6-shot burst, pick 4, choose a frame, and download a printable photo strip." />
         <!-- Config (gitignored, with fallback defaults in app.js) -->
         <script src="config.js"></script>
         <!-- Open Graph / Twitter -->
-        <meta property="og:title" content="Lock In — Photo Booth" />
+        <meta property="og:title" content="PHOTOSYNTHESIS | Photo Booth" />
         <meta property="og:description" content="Browser-based photo booth. Capture a 6-shot burst, pick 4, choose a frame, and download a printable photo strip." />
         <meta property="og:type" content="website" />
         <meta property="og:url" content="https://seanyooo.github.io/photosynthesisbooth/" />
@@ -16,7 +17,7 @@
         <meta property="og:image:width" content="1200" />
         <meta property="og:image:height" content="630" />
         <meta name="twitter:card" content="summary_large_image" />
-        <meta name="twitter:title" content="Lock In — Photo Booth" />
+        <meta name="twitter:title" content="PHOTOSYNTHESIS | Photo Booth" />
         <meta name="twitter:description" content="Browser-based photo booth. Capture a 6-shot burst, pick 4, choose a frame, and download a printable photo strip." />
         <meta name="twitter:image" content="https://seanyooo.github.io/photosynthesisbooth/og-image.png" />
     </head>
@@ -26,7 +27,7 @@
         <!-- Home Screen -->
         <div id="home" class="screen active">
             <div class="logo-container">
-                <img src="assets/booth-logo.png" alt="Lock In logo" width="3840" height="2160" loading="eager" decoding="async" fetchpriority="high" />
+                <img src="assets/booth-logo.png" alt="PHOTOSYNTHESIS logo" width="1600" height="900" loading="eager" decoding="async" fetchpriority="high" />
             </div>
             <div class="tagline">Tap to begin</div>
             <div id="localFileWarning" class="notice" hidden>
@@ -89,7 +90,7 @@
                         <div id="captionField" class="caption-field" inert>
                             <div class="caption-inner">
                                 <label for="captionInput">Strip caption <span class="caption-hint">optional</span></label>
-                                <input id="captionInput" type="text" maxlength="18" placeholder="LOCK IN • STUDIO" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" />
+                                <input id="captionInput" type="text" maxlength="18" placeholder="PHOTOSYNTHESIS" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done" />
                             </div>
                         </div>
                     </div>
@@ -110,7 +111,7 @@
         <!-- Photo Selection -->
         <div id="selectionScreen" class="screen">
             <div class="logo-container logo-small">
-                <img src="assets/booth-logo.png" alt="Lock In logo" width="3840" height="2160" loading="lazy" decoding="async" />
+                <img src="assets/booth-logo.png" alt="PHOTOSYNTHESIS logo" width="1600" height="900" loading="lazy" decoding="async" />
             </div>
             <div class="tagline">Pick 4 Photos to keep</div>
             <div id="selectionGrid" class="selection-grid"></div>
@@ -135,7 +136,7 @@
         <!-- Mobile Replay Screen (shown when ?replay= is in URL) -->
         <div id="replayScreen" class="screen">
             <div class="logo-container logo-medium">
-                <img src="assets/booth-logo.png" alt="Lock In logo" width="3840" height="2160" loading="eager" decoding="async" fetchpriority="high" />
+                <img src="assets/booth-logo.png" alt="PHOTOSYNTHESIS logo" width="1600" height="900" loading="eager" decoding="async" fetchpriority="high" />
             </div>
             <div class="tagline">Your Moving Photobooth Strip</div>
             <div class="video-wrapper">
@@ -175,7 +176,7 @@
             </div>
 
             <div class="action-stack">
-                <a id="downloadLink" href="#" download="lock-in-strip.png" hidden></a>
+                <a id="downloadLink" href="#" download="photosynthesis-strip.png" hidden></a>
                 <button id="downloadStripBtn" type="button" onclick="downloadFinalImage()">DOWNLOAD STRIP</button>
                 <button id="downloadVideoBtn" type="button" class="secondary" hidden onclick="downloadReplayVideo()">SAVE VIDEO</button>
                 <button type="button" class="secondary" onclick="startNewSession()">NEW SESSION</button>
@@ -186,6 +187,6 @@
 
         <!-- QR Code Library -->
         <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
-        <script src="app.js?v=20261206"></script>
+        <script src="app.js?v=20261215"></script>
     </body>
 </html>

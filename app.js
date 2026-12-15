@@ -1,5 +1,5 @@
 /**
- * Lock In Photo Booth
+ * PHOTOSYNTHESIS Photo Booth
  *
  * Frame assets are loaded automatically from /frames/ on startup — no
  * manual upload step. Each frame in FRAMES needs a "base" PNG (drawn under
@@ -254,15 +254,15 @@ const boothAudio = (() => {
 
 /**
  * Same Cloudinary video, delivered with Content-Disposition: attachment so
- * opening it downloads a real file named lock-in-replay.mp4. Non-Cloudinary
+ * opening it downloads a real file named photosynthesis-replay.mp4. Non-Cloudinary
  * URLs are returned unchanged.
  */
 function cloudinaryAttachmentUrl(url) {
     if (!/^https:\/\/res\.cloudinary\.com\/[^/]+\/video\/upload\//.test(url)) return url;
     if (url.includes('/video/upload/f_mp4,q_auto/')) {
-        return url.replace('/video/upload/f_mp4,q_auto/', '/video/upload/f_mp4,q_auto,fl_attachment:lock-in-replay/');
+        return url.replace('/video/upload/f_mp4,q_auto/', '/video/upload/f_mp4,q_auto,fl_attachment:photosynthesis-replay/');
     }
-    return url.replace('/video/upload/', '/video/upload/fl_attachment:lock-in-replay/');
+    return url.replace('/video/upload/', '/video/upload/fl_attachment:photosynthesis-replay/');
 }
 
 /** Cloudinary delivery URL for a public ID (MP4, auto quality). */
@@ -355,7 +355,7 @@ function setupMobileReplayView(videoUrl) {
             .then((r) => (r.ok ? r.blob() : null))
             .then((blob) => {
                 if (!blob) return;
-                const file = new File([blob], 'lock-in-replay.mp4', { type: 'video/mp4' });
+                const file = new File([blob], 'photosynthesis-replay.mp4', { type: 'video/mp4' });
                 if (navigator.canShare({ files: [file] })) videoFile = file;
             })
             .catch(() => { /* fall back to the attachment download */ });
@@ -372,20 +372,20 @@ function setupMobileReplayView(videoUrl) {
     downloadBtn.onclick = () => {
         downloadBtn.disabled = true;
         if (videoFile) {
-            navigator.share({ files: [videoFile], title: 'Lock In replay' })
+            navigator.share({ files: [videoFile], title: 'PHOTOSYNTHESIS replay' })
                 .then(() => resetDownloadBtn('SAVED!', 2000))
                 .catch((err) => {
                     if (err?.name === 'AbortError') {
                         resetDownloadBtn('DOWNLOAD VIDEO', 0); // guest closed the sheet
                     } else {
                         console.warn('Share failed, using direct download', err);
-                        triggerDownload(attachmentUrl, 'lock-in-replay.mp4');
+                        triggerDownload(attachmentUrl, 'photosynthesis-replay.mp4');
                         resetDownloadBtn('DOWNLOADING...', 2500);
                     }
                 });
             return;
         }
-        triggerDownload(attachmentUrl, 'lock-in-replay.mp4');
+        triggerDownload(attachmentUrl, 'photosynthesis-replay.mp4');
         resetDownloadBtn('DOWNLOADING...', 2500);
     };
 
@@ -608,7 +608,7 @@ async function getFrameThumb(frame) {
 
 let boothTheme = "classic";
 const VINTAGE_FRAME = { name: "Vintage", slug: "vintage", vintage: true };
-const VINTAGE_DEFAULT_CAPTION = "LOCK IN • STUDIO";
+const VINTAGE_DEFAULT_CAPTION = "PHOTOSYNTHESIS";
 const VINTAGE_CAPTION_MAX = 18;
 // Geometry on the 1600x4800 canvas. Photo aspect 1400/1044 ≈ SLOT's
 // 1350/1007, so the live crop guide stays accurate in both styles.
@@ -1668,7 +1668,7 @@ async function generateFinal() {
         output.appendChild(stripImg);
         const downloadLink = document.getElementById("downloadLink");
         downloadLink.href = url;
-        downloadLink.download = "lock-in-strip.png";
+        downloadLink.download = "photosynthesis-strip.png";
         document.getElementById("downloadStripBtn").disabled = false;
 
         // Show the still immediately; the replay + QR fill in below it.
@@ -1696,7 +1696,7 @@ function downloadFinalImage() {
         return;
     }
 
-    triggerDownload(downloadLink.href, downloadLink.download || "lock-in-strip.png");
+    triggerDownload(downloadLink.href, downloadLink.download || "photosynthesis-strip.png");
     const btn = document.getElementById("downloadStripBtn");
     btn.disabled = true;
     flashButton(btn, "SAVED!", "DOWNLOAD STRIP", 1600);

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-**Lock In — Photo Booth**: zero-backend, client-side webcam photo booth. Capture a 6-shot burst, pick 4, choose a frame, download a printable strip. Pure static site — `index.html` + `style.css` + `app.js`, no framework, no build step, no `package.json`. Live at `https://seanyooo.github.io/photosynthesisbooth/`.
+**PHOTOSYNTHESIS photo booth**: zero-backend, client-side webcam photo booth. Capture a 6-shot burst, pick 4, choose a frame, download a printable strip. Pure static site — `index.html` + `style.css` + `app.js`, no framework, no build step, no `package.json`. Live at `https://seanyooo.github.io/photosynthesisbooth/`.
 
 ## Run / verify
 
@@ -39,9 +39,3 @@ Flow: `beginSetup()` (camera; opens the live `booth` stage behind a shutter curt
 **Booth styles (Classic / Vintage).** `boothTheme` toggles `body.theme-vintage`; every NEW SESSION resets to Classic and clears the caption. Classic = the PNG frames, unchanged. Vintage = `VINTAGE_FRAME` (`vintage: true`, not in `FRAMES`): `getFrameAssets()` returns a procedurally drawn matte-black base (`getVintageAssets()`: Bodoni Moda caption banner between shots 2–3, vector red heart for ♥/<3, date stamp; font self-hosted in `assets/fonts/`). Slot rects for both styles come from `getSlotRects(frame)` — use it, don't recompute from `SLOT`. `gradeVintage(canvas, seed)` is the warm silver-gelatin grade (blend modes only, no `ctx.filter`, so Safari matches); it's applied per slot in `drawToCanvas()` and per frame in `generateReplayStrip()`. The live viewfinder approximates it with `--vintage-grade` (fitted to `gradeVintage` on a grey ramp) + the `.vintage-fx` blend layers — retune both together. Vintage skips the frame picker (photo pick → result).
 
 **Sessions.** NEW SESSION calls `resetSession()` (no reload): bumps `sessionToken` so in-flight burst/render/upload bail out, aborts the upload, stops recorders, revokes object URLs, frees canvases, resets every screen; the camera stream stays warm and `openStage()` returns to the live stage. Full-size frame PNGs are cached LRU (`FULL_FRAME_CACHE_LIMIT` = 2) because each decodes to ~30 MB.
-
-## Quirks worth knowing
-
-- `og-image.png` and `linkedin-post.md` are on `perf/loading` but `og-image.png` is a **draft awaiting owner review** — its meta tags are in `index.html` pointing at `https://seanyooo.github.io/photosynthesisbooth/og-image.png`.
-- Root `bg pattern.png` and `booth-logo.png` duplicate `assets/` versions (identical bytes). Nothing references them. Deleting is the owner's call — do not delete without asking.
-- `migrate-frame-assets.js` is a one-time script for the pre-slug/numbered-file scheme. Not part of the runtime.

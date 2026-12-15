@@ -3,7 +3,7 @@
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-        <title>Lock In — Replay</title>
+        <title>PHOTOSYNTHESIS | Replay</title>
         <style>
             :root {
                 --bg-top: #ffffff;
@@ -206,12 +206,12 @@
             }
         </style>
         <!-- Open Graph for sharing -->
-        <meta property="og:title" content="Lock In — Your Photobooth Replay" />
+        <meta property="og:title" content="PHOTOSYNTHESIS | Your Photobooth Replay" />
         <meta property="og:description" content="Watch and save your moving photobooth strip!" />
         <meta property="og:type" content="website" />
         <meta property="og:url" content="https://seanyooo.github.io/photosynthesisbooth/replay.html" />
         <meta name="twitter:card" content="player" />
-        <meta name="twitter:title" content="Lock In — Your Photobooth Replay" />
+        <meta name="twitter:title" content="PHOTOSYNTHESIS | Your Photobooth Replay" />
         <meta name="twitter:description" content="Watch and save your moving photobooth strip!" />
         <meta name="twitter:player" content="https://seanyooo.github.io/photosynthesisbooth/replay.html" />
         <meta name="twitter:player:width" content="480" />
@@ -220,7 +220,7 @@
     <body>
         <div class="container">
             <div class="logo-container">
-                <img src="assets/booth-logo.png" alt="Lock In logo" width="3840" height="2160" loading="eager" decoding="async" fetchpriority="high" />
+                <img src="assets/booth-logo.png" alt="PHOTOSYNTHESIS logo" width="1600" height="900" loading="eager" decoding="async" fetchpriority="high" />
             </div>
 
             <div id="loadingState" class="loading">
@@ -337,12 +337,12 @@
                     if (!response.ok) throw new Error('Failed to fetch video');
 
                     const blob = await response.blob();
-                    const file = new File([blob], 'lock-in-replay.mp4', { type: 'video/mp4' });
+                    const file = new File([blob], 'photosynthesis-replay.mp4', { type: 'video/mp4' });
 
                     // Try Web Share API (Level 2) with files
                     if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
                         await navigator.share({
-                            title: 'Lock In — Photobooth Replay',
+                            title: 'PHOTOSYNTHESIS | Photobooth Replay',
                             text: 'My moving photobooth strip!',
                             files: [file]
                         });
@@ -358,7 +358,7 @@
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
                     a.href = url;
-                    a.download = 'lock-in-replay.mp4';
+                    a.download = 'photosynthesis-replay.mp4';
                     document.body.appendChild(a);
                     a.click();
                     document.body.removeChild(a);
@@ -386,7 +386,7 @@
                     // Try sharing the URL directly
                     if (navigator.share) {
                         await navigator.share({
-                            title: 'Lock In — Photobooth Replay',
+                            title: 'PHOTOSYNTHESIS | Photobooth Replay',
                             text: 'Check out my moving photobooth strip!',
                             url: window.location.href
                         });
