@@ -14,7 +14,7 @@ A photo booth that runs in the browser. It takes six shots, you pick four, choos
 
 ## Background
 
-My groupmates and I made PHOTOSYNTHESIS for our senior high school entrepreneurship class, then brought it to P-VALUE Club. In December 2026, the club's next batch of members added a frame of their own and used it to run a photo booth at the school's Caravan.
+PHOTOSYNTHESIS was made by LOCK IN, my senior high school group, for our entrepreneurship class. We sold around 50 strips, each with a soft copy and a print on photo paper, then brought the project to P-VALUE Club before we graduated. In December 2026, the club's next batch of members added a frame of their own and used it to run a photo booth at the school's Caravan.
 
 ## Features
 
@@ -83,8 +83,9 @@ Open http://localhost:8000. The camera needs `localhost` or HTTPS, so opening `i
 
 ## Credits
 
+- **Made by:** LOCK IN
 - **Code:** [SeanYooo](https://github.com/SeanYooo), with Claude Code used for later features, including moving strips, QR replay and Vintage mode
-- **Frame designs:** a groupmate from our entrepreneurship class
+- **Frame designs:** a LOCK IN groupmate
 - **Caravan 2026 booth:** P-VALUE Club
 
 ## License
