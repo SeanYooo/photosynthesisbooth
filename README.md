@@ -21,8 +21,10 @@ PHOTOSYNTHESIS was made by LOCK IN, my senior high school group, for our entrepr
 - **Guided capture:** crop guide, 3, 5 or 10 second countdown, shutter sound and a freeze-frame after each shot
 - **Classic strips:** 30 frames, previewed with the guest's own photos
 - **Vintage strips:** warm black-and-white look, film grain and an optional printed caption
-- **Moving strips:** the four chosen clips play inside the frame, with an optional QR code for saving the video to a phone
-- **Print-size export:** 1600×4800 PNG
+- **Moving strips:** the four chosen clips play inside the frame
+- **QR code to phone:** if the guest says yes, the strip and its video are uploaded and a QR code opens both on their phone, with Save Photo and Save Video
+- **Print-size export:** 1600×4800 PNG, plus a Print button that puts two strips on one 4×6 sheet
+- **Made for events:** numbered photo picks, a frame timer that warns before it auto-picks, Space or a Bluetooth clicker to start, and a result screen that resets itself when the guest walks away
 
 ## How it works
 
@@ -42,7 +44,7 @@ flowchart LR
 
 | Part | Implementation |
 |---|---|
-| Capture | `getUserMedia` for the camera, `ImageCapture` for stills with a canvas fallback, `MediaRecorder` for clips |
+| Capture | `getUserMedia` for the camera, stills taken from the frozen preview frame on a canvas, `MediaRecorder` for clips |
 | Strip layout | Canvas layers drawn in a fixed order: frame base, photos, frame overlay |
 | Frame loading | The picker loads small WebP previews. The full-size PNG loads only for the chosen frame |
 | Vintage look | Canvas blend modes, applied to the photo strip and to each frame of the video |
@@ -51,7 +53,7 @@ flowchart LR
 
 ## Privacy
 
-Photos and videos stay in the browser unless the guest taps **Get QR code**. That uploads their moving strip to Cloudinary so the QR code can open it, and anyone with the link can watch it. The booth says this next to the button. Guests can still save their strip and video on the booth's device without uploading anything.
+Nothing leaves the browser unless the guest asks for it. After each strip the booth asks "Get it on your phone?". Only if the guest taps **Get QR code** are the photo strip and its video uploaded to Cloudinary, and anyone with the link can view them. If the guest walks away, the result screen resets itself after a minute so the next guest can't see or scan it. Guests can still save their strip and video on the booth's device without uploading anything.
 
 ## Run it locally
 
@@ -72,7 +74,7 @@ Open http://localhost:8000. The camera needs `localhost` or HTTPS, so opening `i
    window.CLOUDINARY_UPLOAD_PRESET = 'your-unsigned-preset';
    ```
 
-   `config.js` is gitignored. If you host the booth from a fork, change the two defaults in `app.js` instead.
+   `config.js` is gitignored. If you host the booth from a fork, change the two defaults in `app.js` instead. The preset must accept both images and videos, because the QR code links the photo strip as well as the video.
 
 2. **Point the QR code to your site.** Change `PUBLIC_BOOTH_URL` in `app.js`.
 
@@ -80,6 +82,10 @@ Open http://localhost:8000. The camera needs `localhost` or HTTPS, so opening `i
    - `frames/your-frame-base.png` (1600×4800)
    - `frames/your-frame-overlay.png` (optional, drawn over the photos). If there isn't one, use `{ name: "Your Frame", overlay: false }`
    - `frames/thumbs/your-frame.webp` and `your-frame-overlay.webp` (400×1200 previews)
+
+   To make it the frame that's preselected (and used if a guest lets the timer run out), write `{ name: "Your Frame", default: true }`.
+
+4. **Set up printing.** Print Strip prints two copies side by side on a 4×6 sheet, to cut into two 2×6 strips. In the print dialog, pick 4×6 paper, borderless if your printer offers it, and 100% scale.
 
 ## Credits
 

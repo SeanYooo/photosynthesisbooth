@@ -4,7 +4,7 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>PHOTOSYNTHESIS | Photo Booth</title>
-        <link rel="stylesheet" href="style.css?v=20261215c" />
+        <link rel="stylesheet" href="style.css?v=20261215d" />
         <meta name="description" content="Browser-based photo booth. Capture a 6-shot burst, pick 4, choose a frame, and download a printable photo strip." />
         <!-- Config (gitignored, with fallback defaults in app.js) -->
         <script src="config.js"></script>
@@ -82,6 +82,7 @@
                         <div id="boothError" class="error-text" role="alert" hidden></div>
                     </div>
                     <button id="startBtn" disabled>START SESSION</button>
+                    <div class="start-hint">or press <kbd>Space</kbd> / a clicker</div>
                     <div class="style-picker">
                         <div class="segmented" role="radiogroup" aria-label="Booth style">
                             <button type="button" class="theme-seg" role="radio" data-theme="classic" aria-checked="true">Classic</button>
@@ -113,7 +114,7 @@
             <div class="logo-container logo-small">
                 <img src="assets/booth-logo.png" alt="PHOTOSYNTHESIS logo" width="1600" height="900" loading="lazy" decoding="async" />
             </div>
-            <div class="tagline">Pick 4 Photos to keep</div>
+            <div class="tagline">Pick 4 Photos · tap them in strip order</div>
             <div id="selectionGrid" class="selection-grid"></div>
             <button id="confirmPhotosBtn" disabled>LOCK IN PHOTOS (0/4)</button>
         </div>
@@ -129,6 +130,7 @@
         <!-- Frame Selection -->
         <div id="frameSelection" class="screen">
             <div id="frameTimer" class="sequence-timer">60s</div>
+            <div id="frameTimerHint" class="frame-timer-hint" role="status" hidden></div>
             <div id="frameGrid" class="frame-grid"></div>
             <button id="finalizeBtn" class="finalize-btn" disabled onclick="generateFinal()">FINALIZE & PRINT</button>
         </div>
@@ -138,14 +140,20 @@
             <div class="logo-container logo-medium">
                 <img src="assets/booth-logo.png" alt="PHOTOSYNTHESIS logo" width="1600" height="900" loading="eager" decoding="async" fetchpriority="high" />
             </div>
-            <div class="tagline">Your Moving Photobooth Strip</div>
-            <div class="video-wrapper">
-                <video id="replayVideo" playsinline muted loop autoplay controls poster="assets/booth-logo.png"></video>
-                <div id="replayLoading" class="video-loading" role="status">Loading your strip</div>
+            <div class="tagline">Your Photobooth Strip</div>
+            <div class="replay-media">
+                <div id="replayPhotoWrap" class="replay-media-item" hidden>
+                    <img id="replayPhoto" alt="Your photo strip" decoding="async" />
+                </div>
+                <div id="replayVideoWrap" class="video-wrapper replay-media-item" hidden>
+                    <video id="replayVideo" playsinline muted loop autoplay controls></video>
+                    <div id="replayLoading" class="video-loading" role="status">Loading</div>
+                </div>
             </div>
             <div class="action-stack">
-                <button id="downloadReplayBtn" type="button">DOWNLOAD VIDEO</button>
-                <a id="replayDirectLink" class="quiet-link" href="#" target="_blank" rel="noopener" download="photosynthesis-booth-replay.mp4">Open raw video link</a>
+                <button id="downloadPhotoBtn" type="button" hidden>SAVE PHOTO</button>
+                <button id="downloadReplayBtn" type="button" hidden>SAVE VIDEO</button>
+                <a id="replayDirectLink" class="quiet-link" href="#" target="_blank" rel="noopener" hidden>Open raw video link</a>
                 <button class="secondary" onclick="goToBooth()">GO TO BOOTH</button>
             </div>
             <div id="replayError" class="error-text" role="alert" hidden></div>
@@ -164,35 +172,53 @@
                         <div id="replayProgressBar" class="progress-bar"></div>
                     </div>
                     <div id="replayStatus" class="replay-status" role="status">Preparing video...</div>
-                    <button id="retryUploadBtn" type="button" class="secondary" hidden onclick="retryReplayUpload()">RETRY UPLOAD</button>
                 </div>
             </div>
 
-            <!-- Nothing is uploaded until the guest taps this button -->
-            <div id="qrConsent" class="qr-consent" hidden>
-                <button id="getQrBtn" type="button" aria-describedby="qrNotice" onclick="requestReplayQR()">GET QR CODE</button>
-                <p id="qrNotice" class="qr-notice">This uploads your video. Anyone with the link can watch it.</p>
-            </div>
-
-            <!-- QR Code Section -->
-            <div id="qrSection" class="qr-section" hidden>
-                <div class="tagline">Scan to View & Save on Mobile</div>
-                <canvas id="qrCanvas" width="512" height="512"></canvas>
-                <div class="tagline qr-caption">Opens replay page with video</div>
+            <!-- Share: ask before anything is uploaded, then show the QR -->
+            <div id="sharePanel" class="share-panel" hidden>
+                <div id="uploadConsent" class="upload-consent">
+                    <div class="tagline">Get it on your phone?</div>
+                    <p id="consentText" class="consent-text">We'll upload your strip so you can scan a QR code and save it. Anyone with the link can view it.</p>
+                    <button id="consentYesBtn" type="button" onclick="setUploadConsent(true)">GET QR CODE</button>
+                    <button id="consentNoBtn" type="button" class="secondary" onclick="setUploadConsent(false)">NO THANKS</button>
+                </div>
+                <div id="shareStatus" class="share-status" hidden>
+                    <div id="shareStatusText" class="replay-status" role="status"></div>
+                    <button id="retryUploadBtn" type="button" class="secondary" hidden onclick="retryReplayUpload()">RETRY UPLOAD</button>
+                    <button id="consentUndoBtn" type="button" class="link-btn" hidden onclick="setUploadConsent(true)">Get a QR code after all</button>
+                </div>
+                <div id="qrSection" class="qr-section" hidden>
+                    <div class="tagline">Scan to Save on Your Phone</div>
+                    <canvas id="qrCanvas" width="512" height="512"></canvas>
+                    <div id="qrCaption" class="tagline qr-caption">Opens your strip and video</div>
+                </div>
             </div>
 
             <div class="action-stack">
                 <a id="downloadLink" href="#" download="photosynthesis-strip.png" hidden></a>
                 <button id="downloadStripBtn" type="button" onclick="downloadFinalImage()">DOWNLOAD STRIP</button>
+                <button id="printStripBtn" type="button" class="secondary" onclick="printStrip()">PRINT STRIP</button>
                 <button id="downloadVideoBtn" type="button" class="secondary" hidden onclick="downloadReplayVideo()">SAVE VIDEO</button>
                 <button type="button" class="secondary" onclick="startNewSession()">NEW SESSION</button>
             </div>
+        </div>
+
+        <!-- Result screen: shown after a stretch of no activity, then resets -->
+        <div id="idleBanner" class="idle-banner" role="status" hidden>
+            <span id="idleBannerText"></span>
+            <button type="button" class="idle-stay" onclick="resultIdle.poke()">STAY</button>
+        </div>
+
+        <!-- Print only: two copies of the strip side by side on a 4x6 sheet -->
+        <div id="printSheet" class="print-sheet" aria-hidden="true">
+            <img alt="" /><img alt="" />
         </div>
 
         <canvas id="canvas"></canvas>
 
         <!-- QR Code Library -->
         <script src="vendor/qrcode.min.js"></script>
-        <script src="app.js?v=20261215c"></script>
+        <script src="app.js?v=20261215d"></script>
     </body>
 </html>
