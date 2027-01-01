@@ -25,12 +25,22 @@
     --muted: #4b6358;
     --accent: #005c30;
     --accent-hover: #007a40;
-    --border: #e2e8f0;
+    --border: #d9e3dc;
     --success: #22c55e;
     --bright-success: #4ade80;
+    --disabled: #dce8e0; /* with --muted text: still readable, clearly not ready */
+    --disabled-line: #cfdcd4;
     --danger: #b91c1c;
     --danger-bg: #fef2f2;
     --danger-border: #fecaca;
+    /* Corners: paper is cut square, controls are slightly eased. Full circles
+       are only for the countdown, shot pips and pick numbers. Text and small
+       settings sit straight on the wallpaper: no box unless it holds a photo or
+       is the thing to press. */
+    --r-print: 4px;
+    --r-control: 14px;
+    --r-panel: 18px;
+    --shadow: 0 1px 2px rgba(6, 32, 20, 0.12), 0 14px 28px -14px rgba(6, 32, 20, 0.3);
     --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
     /* Vintage (warm silver-gelatin) — live approximation of the canvas grade */
     /* Fitted to gradeVintage() on a grey ramp (RMS error ~5/255); the
@@ -66,7 +76,7 @@ body {
     background-image: url("assets/bg-pattern.png");
     background-repeat: repeat;
     background-position: 0 0;
-    background-size: 300px;
+    background-size: 136px;
     background-attachment: fixed;
     color: var(--text);
     font-family:
@@ -146,13 +156,33 @@ body::before {
 }
 
 .tagline {
+    margin-top: 0;
     font-size: 14px;
     color: var(--muted);
     margin-bottom: 30px;
     text-align: center;
-    letter-spacing: 2px;
+    letter-spacing: 0.08em;
     text-transform: uppercase;
-    font-weight: 600;
+    font-weight: 700;
+}
+
+/* What to do on this screen: the one line that should be read first */
+.screen-title {
+    margin: 0;
+    font-size: 26px;
+    font-weight: 900;
+    line-height: 1.15;
+    letter-spacing: -0.01em;
+    color: var(--text);
+    text-align: center;
+}
+
+.screen-hint {
+    margin: 4px 0 0;
+    font-size: 15px;
+    line-height: 1.3;
+    color: var(--muted);
+    text-align: center;
 }
 
 .error-text {
@@ -162,7 +192,7 @@ body::before {
     background: var(--danger-bg);
     border: 1px solid var(--danger-border);
     padding: 14px 20px;
-    border-radius: 12px;
+    border-radius: var(--r-control);
     max-width: 480px;
     text-align: center;
     margin: 16px auto 0;
@@ -178,7 +208,7 @@ body::before {
     text-align: center;
 }
 
-/* Camera permission / device errors: same pill-and-panel language as the booth */
+/* Camera permission / device errors: same panel and buttons as the booth */
 .error-panel {
     display: flex;
     flex-direction: column;
@@ -186,12 +216,12 @@ body::before {
     gap: 6px;
     background: white;
     border: 1px solid var(--border);
-    border-radius: 28px;
+    border-radius: var(--r-panel);
     padding: 36px 32px 32px;
     max-width: 460px;
     width: 100%;
     text-align: center;
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.15);
+    box-shadow: var(--shadow);
     animation: fadeIn 0.4s var(--ease-out);
 }
 
@@ -242,9 +272,9 @@ body::before {
     position: relative;
     flex: 4;
     aspect-ratio: 16 / 9;
-    border-radius: 32px;
+    border-radius: var(--r-panel);
     overflow: hidden;
-    box-shadow: 0 45px 90px -20px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 0 0 1px var(--border), var(--shadow); /* hairline: white edge on a near-white wall */
     border: 12px solid white;
     background: #0b1f15;
     display: flex;
@@ -369,7 +399,7 @@ body::before {
     transition: none;
 }
 
-/* Cue pill sits low in the frame so it never covers faces */
+/* Cue label sits low in the frame so it never covers faces */
 .stage-cue {
     position: absolute;
     left: 50%;
@@ -380,13 +410,36 @@ body::before {
     color: var(--accent);
     font-size: 15px;
     font-weight: 800;
-    letter-spacing: 1.5px;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
     white-space: nowrap;
     padding: 10px 22px;
-    border-radius: 99px;
-    box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.35);
+    border-radius: var(--r-control);
+    box-shadow: var(--shadow);
     animation: cueIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Countdown on the picture: top edge, closest to the webcam */
+.stage-count {
+    position: absolute;
+    left: 50%;
+    top: 14px;
+    z-index: 6;
+    transform: translateX(-50%);
+    width: 88px;
+    height: 88px;
+    display: grid;
+    place-items: center;
+    background: white;
+    color: var(--accent);
+    border-radius: 50%;
+    box-shadow: var(--shadow);
+    font-size: 52px;
+    font-weight: 900;
+    line-height: 1;
+    letter-spacing: -0.03em;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
 }
 
 @keyframes cueIn {
@@ -395,8 +448,7 @@ body::before {
 }
 
 /* ---------- Vintage mode (live viewfinder) ---------- */
-#video,
-.freeze-frame {
+#video {
     transition: filter 0.35s ease;
 }
 
@@ -481,15 +533,10 @@ body::before {
 
 .status-panel {
     width: 100%;
-    background: white;
-    border-radius: 28px;
-    padding: 36px 30px 32px;
     text-align: center;
     display: flex;
     flex-direction: column;
     align-items: center;
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.15);
-    border: 1px solid var(--border);
 }
 
 /* Countdown ring: fixed box, so digits and "LIGHT CAPTURED!" swap without resizing the panel */
@@ -506,6 +553,8 @@ body::before {
     width: 100%;
     height: 100%;
     transform: rotate(-90deg);
+    border-radius: 50%;
+    background: radial-gradient(closest-side, white 92%, transparent 93%);
 }
 
 .ring-track,
@@ -554,7 +603,7 @@ body::before {
 }
 
 .timer-success {
-    color: var(--success) !important;
+    color: var(--accent) !important;
     font-size: 22px !important;
     line-height: 1.15 !important;
     letter-spacing: 0 !important;
@@ -566,10 +615,8 @@ body::before {
     font-weight: 800;
     color: var(--muted);
     text-transform: uppercase;
-    letter-spacing: 1.5px;
-    background: #f1f5f9;
-    padding: 8px 20px;
-    border-radius: 10px;
+    letter-spacing: 0.06em;
+    line-height: 34px;
     display: inline-block;
     font-variant-numeric: tabular-nums;
 }
@@ -613,7 +660,16 @@ body::before {
     gap: 2px;
     background: white;
     border: 1px solid var(--border);
-    border-radius: 99px;
+    border-radius: var(--r-control);
+}
+
+.segmented button {
+    border-radius: 10px; /* follows the 14px case around it */
+}
+
+.quick-controls .segmented {
+    background: none;
+    border-color: transparent;
 }
 
 .quick-controls button {
@@ -645,8 +701,8 @@ body::before {
 
 .quick-controls .seg[aria-checked="true"],
 .quick-controls .seg[aria-checked="true"]:hover:not(:disabled) {
-    background: var(--accent);
-    color: white;
+    background: #d5eadd;
+    color: var(--accent);
 }
 
 .quick-controls .icon-btn {
@@ -655,9 +711,8 @@ body::before {
     padding: 0;
     display: grid;
     place-items: center;
-    background: white;
+    background: transparent;
     color: var(--accent);
-    border: 1px solid var(--border);
 }
 
 .quick-controls .icon-btn:hover:not(:disabled) {
@@ -671,12 +726,8 @@ body::before {
 }
 
 .quick-controls .seg[aria-checked="true"]:disabled {
-    background: #cbd5e1;
-    color: white;
-}
-
-.quick-controls .icon-btn:disabled {
-    background: white;
+    background: var(--disabled);
+    color: var(--muted);
 }
 
 /* Booth style picker (Classic / Vintage) + optional Vintage caption */
@@ -714,7 +765,8 @@ body::before {
 }
 
 .style-picker .theme-seg:active:not(:disabled) {
-    transform: scale(0.98);
+    transform: none;
+    box-shadow: none;
 }
 
 .style-picker .theme-seg[aria-checked="true"],
@@ -736,8 +788,8 @@ body::before {
 }
 
 .style-picker .theme-seg[aria-checked="true"]:disabled {
-    background: #cbd5e1;
-    color: white;
+    background: var(--disabled);
+    color: var(--muted);
 }
 
 /* Reveal without a height animation: grid row 0fr -> 1fr */
@@ -765,10 +817,10 @@ body::before {
 
 .caption-inner label {
     margin-top: 14px;
-    padding: 0 18px;
+    padding: 0 2px;
     font-size: 12px;
     font-weight: 800;
-    letter-spacing: 1.5px;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--muted);
 }
@@ -784,7 +836,7 @@ body::before {
 .caption-inner input {
     width: 100%;
     padding: 13px 20px;
-    border-radius: 99px;
+    border-radius: var(--r-control);
     border: 2px solid var(--vintage-ink);
     background: white;
     color: var(--vintage-ink);
@@ -795,7 +847,6 @@ body::before {
     text-align: center;
     user-select: text;
     caret-color: var(--vintage-ink);
-    outline: none;
     transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
@@ -804,13 +855,15 @@ body::before {
     opacity: 1;
 }
 
+/* Drawn inside the field: .caption-inner clips anything outside it */
 .caption-inner input:focus-visible {
-    box-shadow: 0 0 0 4px rgba(20, 17, 16, 0.15);
+    outline: 3px solid var(--accent);
+    outline-offset: -3px;
 }
 
 .caption-inner input:disabled {
-    border-color: #cbd5e1;
-    color: #94a3b8;
+    border-color: var(--disabled-line);
+    color: var(--muted);
 }
 
 .icon-sound {
@@ -840,24 +893,25 @@ body::before {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 25px;
-    margin: 30px 0;
-    max-width: 1000px;
+    margin: 28px 0;
+    /* Two rows of 4:3 photos share the height left by the logo and button, so
+       LOCK IN stays on screen on short laptops */
+    max-width: min(1000px, max(480px, calc((100vh - 375px) * 2)));
     width: 100%;
 }
 
 .photo-choice {
     aspect-ratio: 4 / 3; /* matches the export slot ratio; object-fit: cover on the img keeps the 16:9 capture undistorted inside it */
-    border-radius: 16px;
+    border-radius: var(--r-print);
     overflow: hidden;
     border: 6px solid transparent;
     cursor: pointer;
     transition:
         transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1),
-        border-color 0.2s ease,
-        box-shadow 0.3s ease;
+        border-color 0.2s ease;
     background: white;
     position: relative;
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+    box-shadow: var(--shadow);
 }
 
 .photo-choice:hover:not(.selected) {
@@ -870,9 +924,25 @@ body::before {
 }
 
 .photo-choice.selected {
-    border-color: var(--success);
-    transform: scale(1.05);
-    box-shadow: 0 35px 70px -12px rgba(34, 197, 94, 0.45);
+    border-color: var(--accent);
+    transform: scale(1.03);
+}
+
+/* Four picked: the other two step back, which says the strip is full */
+.selection-grid.full .photo-choice:not(.selected) img {
+    opacity: 0.5;
+}
+
+.selection-grid.full .photo-choice:not(.selected):hover {
+    transform: none;
+}
+
+.selection-grid.nudge .photo-choice.selected::after {
+    animation: badgeNudge 0.35s var(--ease-out);
+}
+
+@keyframes badgeNudge {
+    40% { transform: scale(1.3); }
 }
 
 /* Badge shows the photo's position in the strip (data-order, set in setupSelection) */
@@ -881,7 +951,7 @@ body::before {
     position: absolute;
     top: 15px;
     right: 15px;
-    background: var(--success);
+    background: var(--accent);
     color: white;
     width: 40px;
     height: 40px;
@@ -909,6 +979,7 @@ body::before {
     height: 100%;
     object-fit: cover; /* capture is 16:9; export slots are 4:3 — cover fills the 4:3 preview box with no stretch, matching the export crop */
     display: block;
+    transition: opacity 0.2s ease;
     /* no flip here: stills are saved already mirrored, like the preview */
 }
 
@@ -920,47 +991,53 @@ body::before {
     background: #f1f5f9;
 }
 
-.frame-card img {
-    width: 100%;
-    aspect-ratio: 400 / 1200;
-    height: auto;
-    display: block;
-    object-fit: cover;
+/* The picker is exactly one screen tall: timer and button keep their size and
+   the grid scrolls in whatever height is left, so FINALIZE is always visible. */
+#frameSelection.active {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 480px;
+    padding-block: 20px;
 }
 
 .frame-grid {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 30px;
+    /* Strips are 1:3, so a third of the free height (less the name below and
+       the card's own edge) shows one whole strip, name included */
+    grid-template-columns: repeat(auto-fill, clamp(130px, (100vh - 288px) / 3 + 20px, 280px));
+    justify-content: center;
+    grid-auto-rows: max-content; /* keep strips full height; the grid scrolls */
+    gap: 20px;
     width: 100%;
-    padding: 40px;
-    max-height: 75vh;
+    padding: 16px;
+    flex: 1 1 0;
+    min-height: 0;
     overflow-y: auto;
-    background: rgba(255, 255, 255, 0.3);
-    border-radius: 32px;
-    backdrop-filter: blur(10px);
-    box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.05);
 }
 
+/* The strip on a white mat with its name below, so nothing covers a photo and
+   the chosen card shows up whatever color the frame is */
 .frame-card {
+    padding: 6px 6px 0;
     background: white;
-    border-radius: 18px;
+    border-radius: var(--r-print);
     overflow: hidden;
     cursor: pointer;
     border: 4px solid transparent;
     transition:
-        transform 0.8s cubic-bezier(0.22, 1, 0.36, 1),
-        opacity 0.8s cubic-bezier(0.22, 1, 0.36, 1),
-        border-color 0.3s ease;
+        transform 0.4s var(--ease-out),
+        opacity 0.4s var(--ease-out),
+        background-color 0.2s ease,
+        border-color 0.2s ease;
     opacity: 0;
-    transform: translateY(60px) scale(0.95);
+    transform: translateY(12px); /* small, so the next row still peeks in and shows there is more */
     position: relative;
-    box-shadow: 0 15px 35px -10px rgba(0, 0, 0, 0.15);
+    box-shadow: var(--shadow);
 }
 
 .frame-card.revealed {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: none;
 }
 
 .frame-card.revealed:hover:not(.selected) {
@@ -969,48 +1046,34 @@ body::before {
 }
 
 .frame-card.selected {
+    background: var(--accent);
     border-color: var(--accent);
-    transform: scale(1.04);
-    z-index: 10;
-    box-shadow: 0 25px 50px -15px rgba(0, 92, 48, 0.3);
 }
 
-/* Semi-transparent glass label overlay, sits over the frame preview thumbnail */
-.frame-label-overlay {
-    position: absolute;
-    bottom: 12px;
-    left: 12px;
-    right: 12px;
-    background: rgba(255, 255, 255, 0.2);
-    backdrop-filter: blur(24px) saturate(180%);
-    -webkit-backdrop-filter: blur(24px) saturate(180%);
-    padding: 10px 12px;
+.frame-label {
+    height: 34px;
+    display: grid;
+    align-items: center;
     text-align: center;
-    border-radius: 14px;
-    border: 1px solid rgba(255, 255, 255, 0.35);
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05);
-    pointer-events: none;
 }
 
 .frame-name {
     font-weight: 800;
-    font-size: 11px;
+    font-size: 13px;
     color: var(--text);
-    margin-bottom: 1px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    letter-spacing: 0.5px;
+}
+
+.frame-card.selected .frame-name {
+    color: white;
 }
 
 .result-container {
     background: white;
-    padding: 30px;
-    border-radius: 24px;
-    box-shadow:
-        0 60px 120px -20px rgba(0, 0, 0, 0.4),
-        0 30px 60px -30px rgba(0, 0, 0, 0.5);
-    border: 1px solid rgba(0, 0, 0, 0.03);
+    border-radius: var(--r-print);
+    box-shadow: var(--shadow);
     margin: 20px 0;
 }
 
@@ -1020,17 +1083,17 @@ body::before {
     max-height: 75vh;
     max-width: 100%;
     width: auto;
-    border-radius: 8px;
+    border-radius: var(--r-print);
     animation: printOut 0.8s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @keyframes printOut {
     from {
-        clip-path: inset(0 0 100% 0 round 8px);
+        clip-path: inset(0 0 100% 0);
         transform: translateY(-16px);
     }
     to {
-        clip-path: inset(0 0 0 0 round 8px);
+        clip-path: inset(0 0 0 0);
         transform: translateY(0);
     }
 }
@@ -1039,37 +1102,44 @@ body::before {
     animation: fadeIn 0.35s var(--ease-out);
 }
 
+.frame-header {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    flex: none;
+    min-height: 40px;
+    margin-bottom: 12px;
+}
+
+/* A readout, not a button: plain number beside what it is counting for */
 .sequence-timer {
-    background: var(--accent);
-    color: white;
-    padding: 12px 45px;
-    border-radius: 99px;
+    color: var(--accent);
     font-weight: 900;
-    font-size: 36px;
-    margin-bottom: 30px;
+    font-size: 28px;
+    line-height: 1;
     font-variant-numeric: tabular-nums;
-    min-width: 5ch;
-    text-align: center;
-    transition: background-color 0.3s ease;
+    min-width: 3ch;
+    transition: color 0.3s ease;
 }
 
 .sequence-timer.urgent {
-    background: var(--danger);
+    color: var(--danger);
 }
 
-/* Last seconds of the frame picker: say which frame will print */
+/* Last seconds of the frame picker: say which frame will be used */
 .frame-timer-hint {
-    margin: -18px 0 24px;
     font-size: 15px;
     font-weight: 700;
+    line-height: 1.3;
     color: var(--danger);
     text-align: center;
     text-wrap: balance;
-    animation: fadeIn 0.3s var(--ease-out);
 }
 
 .finalize-btn {
-    margin-top: 30px;
+    margin-top: 16px;
+    flex: none;
 }
 
 .processing-title {
@@ -1099,10 +1169,9 @@ body::before {
     width: 100%;
     max-width: 800px;
     height: 32px;
-    background: #e2e8f0;
-    border-radius: 99px;
+    background: var(--disabled);
+    border-radius: var(--r-control);
     overflow: hidden;
-    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
 .progress-bar {
@@ -1110,12 +1179,11 @@ body::before {
     width: 0%;
     background: var(--accent);
     transition: width 0.25s var(--ease-out);
-    border-radius: 99px;
 }
 
 button {
     padding: 20px 30px;
-    border-radius: 99px;
+    border-radius: var(--r-control);
     border: none;
     background: var(--accent);
     color: white;
@@ -1130,22 +1198,22 @@ button {
     font-family: inherit;
     letter-spacing: 0.02em;
     max-width: 320px;
-    box-shadow: 0 12px 24px -6px rgba(0, 92, 48, 0.3);
+    box-shadow: 0 3px 0 #003d20; /* a key with travel: it goes down when pressed */
 }
 
 button:hover:not(:disabled) {
     background: var(--accent-hover);
-    transform: translateY(-3px);
-    box-shadow: 0 18px 32px -8px rgba(0, 92, 48, 0.4);
 }
 
 button:active:not(:disabled) {
-    transform: translateY(0) scale(0.98);
+    transform: translateY(2px);
+    box-shadow: 0 1px 0 #003d20;
     transition-duration: 0.08s;
 }
 
 button:disabled {
-    background: #cbd5e1;
+    background: var(--disabled);
+    color: var(--muted);
     cursor: not-allowed;
     box-shadow: none;
     transform: none;
@@ -1160,13 +1228,16 @@ button.secondary {
 
 button.secondary:hover:not(:disabled) {
     background: #f0fdf4;
-    box-shadow: 0 12px 24px -10px rgba(0, 92, 48, 0.25);
+}
+
+button.secondary:active:not(:disabled) {
+    box-shadow: none;
 }
 
 button.secondary:disabled {
     background: white;
-    color: #94a3b8;
-    border-color: #cbd5e1;
+    color: var(--muted);
+    border-color: var(--disabled-line);
 }
 
 #flash {
@@ -1212,7 +1283,7 @@ button.secondary:disabled {
     flex-direction: column;
     align-items: center;
     width: 100%;
-    margin-top: 12px;
+    margin-top: 40px;
     animation: fadeIn 0.5s var(--ease-out);
 }
 
@@ -1254,8 +1325,9 @@ button.secondary:disabled {
     max-width: 100%;
     height: auto;
     margin: 0 auto 16px;
-    border-radius: 12px;
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+    border: 1px solid var(--border);
+    border-radius: var(--r-print);
+    box-shadow: var(--shadow);
     animation: printOut 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.1s both;
 }
 
@@ -1279,8 +1351,8 @@ button.is-loading::after {
     width: 100%;
     height: auto;
     max-height: 55vh;
-    border-radius: 24px;
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+    border-radius: var(--r-print);
+    box-shadow: var(--shadow);
     border: 8px solid white;
     display: block;
     margin: 0 auto;
@@ -1296,11 +1368,11 @@ button.is-loading::after {
     color: var(--accent);
     font-size: 12px;
     font-weight: 800;
-    letter-spacing: 2px;
+    letter-spacing: 0.08em;
     text-transform: uppercase;
     padding: 8px 16px;
-    border-radius: 99px;
-    box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.25);
+    border-radius: var(--r-print);
+    box-shadow: var(--shadow);
     pointer-events: none;
 }
 
@@ -1325,7 +1397,7 @@ button.is-loading::after {
 }
 
 .qr-section .qr-caption {
-    margin-top: 12px;
+    margin: 12px 0 0;
     font-size: 12px;
 }
 
@@ -1337,12 +1409,12 @@ button.is-loading::after {
     margin: 0 auto;
     background: white;
     border: 2px solid var(--border);
-    border-radius: 16px;
-    box-shadow: 0 15px 35px -10px rgba(0, 0, 0, 0.15);
+    border-radius: var(--r-print);
+    box-shadow: var(--shadow);
 }
 
 #downloadVideoBtn {
-    animation: fadeIn 0.5s var(--ease-out) both;
+    animation: fadeIn 0.5s var(--ease-out) backwards; /* not both: that would hold it still when pressed */
 }
 
 /* Result screen: on wide screens keep strip, replay, QR and actions in one
@@ -1393,12 +1465,6 @@ button.is-loading::after {
 }
 
 /* ---------- Responsive ---------- */
-@media (max-width: 1100px) {
-    .frame-grid {
-        grid-template-columns: repeat(4, 1fr);
-    }
-}
-
 @media (max-width: 900px) {
     .booth-layout {
         flex-direction: column;
@@ -1410,7 +1476,6 @@ button.is-loading::after {
         flex: none;
         width: 100%;
         border-width: 8px;
-        border-radius: 24px;
     }
 
     .side-controls {
@@ -1418,11 +1483,6 @@ button.is-loading::after {
         width: 100%;
         max-width: 420px;
         gap: 16px;
-    }
-
-    .status-panel {
-        padding: 24px 20px;
-        border-radius: 24px;
     }
 
     .timer-ring {
@@ -1454,7 +1514,8 @@ button.is-loading::after {
     .frame-grid {
         grid-template-columns: repeat(3, 1fr);
         gap: 18px;
-        padding: 20px;
+        padding: 16px;
+        justify-content: stretch;
     }
 }
 
@@ -1463,9 +1524,17 @@ button.is-loading::after {
         padding: 24px 16px;
     }
 
+    .stage-count {
+        top: 8px;
+        width: 52px;
+        height: 52px;
+        font-size: 30px;
+    }
+
     .selection-grid {
         grid-template-columns: repeat(2, 1fr);
         gap: 14px;
+        max-width: none;
     }
 
     .photo-choice {
@@ -1484,21 +1553,8 @@ button.is-loading::after {
         grid-template-columns: repeat(2, 1fr);
         gap: 14px;
         padding: 14px;
-        border-radius: 24px;
     }
 
-    .frame-name {
-        font-size: 10px;
-    }
-
-    .result-container {
-        padding: 16px;
-    }
-
-    .sequence-timer {
-        font-size: 28px;
-        padding: 10px 36px;
-    }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1532,6 +1588,11 @@ button.is-loading::after {
     text-align: center;
 }
 
+/* Not true while the burst is running */
+.booth-running ~ .side-controls .start-hint {
+    visibility: hidden;
+}
+
 .start-hint kbd {
     font-family: inherit;
     font-size: 12px;
@@ -1539,7 +1600,7 @@ button.is-loading::after {
     padding: 2px 7px;
     border: 1px solid var(--border);
     border-bottom-width: 2px;
-    border-radius: 6px;
+    border-radius: 4px;
     background: white;
 }
 
@@ -1557,6 +1618,9 @@ button.is-loading::after {
     width: 100%;
     max-width: 320px;
     margin-top: 30px;
+    /* As tall as the QR code it turns into, so the buttons below stay put */
+    min-height: 322px;
+    justify-content: center;
     animation: fadeIn 0.5s var(--ease-out) 0.15s both;
 }
 
@@ -1566,11 +1630,8 @@ button.is-loading::after {
     align-items: center;
     gap: 10px;
     width: 100%;
-    background: white;
-    border: 1px solid var(--border);
-    border-radius: 24px;
-    padding: 24px 20px 20px;
-    box-shadow: 0 15px 35px -10px rgba(0, 0, 0, 0.15);
+    padding: 24px 0 20px;
+    background: radial-gradient(closest-side, white 55%, transparent);
     text-align: center;
 }
 
@@ -1587,7 +1648,7 @@ button.is-loading::after {
     text-wrap: pretty;
 }
 
-.upload-consent button {
+.upload-consent button:not(.link-btn) {
     padding: 14px 20px;
     font-size: 16px;
 }
@@ -1601,6 +1662,16 @@ button.is-loading::after {
     margin-bottom: 12px;
 }
 
+/* Only one of the two uploads worked: message, retry and QR code share the
+   same height as the full QR, so the buttons below still don't move */
+.share-panel:has(.share-status:not([hidden])):has(.qr-section:not([hidden])) {
+    .share-status { gap: 4px; margin-bottom: 4px; }
+    .qr-caption { display: none; } /* the message already says what it opens */
+    .qr-section .tagline { margin-bottom: 8px; }
+    #retryUploadBtn { padding-block: 8px; font-size: 15px; }
+    #qrCanvas { width: 176px; }
+}
+
 button.link-btn {
     background: none;
     box-shadow: none;
@@ -1611,9 +1682,28 @@ button.link-btn {
     text-decoration: underline;
     text-underline-offset: 3px;
     width: auto;
+    min-height: 44px;
 }
 
-button.link-btn:hover:not(:disabled) {
+#startOverBtn {
+    margin-block: -12px;
+}
+
+#resultScreen .action-stack button:not(.link-btn) {
+    padding-block: 16px;
+}
+
+#resultScreen .action-stack button.secondary {
+    padding-block: 14px; /* + its 2px border = same height as the filled one */
+}
+
+/* Ends the session for good: set apart from the buttons that save it */
+.new-session {
+    margin-top: 8px;
+}
+
+button.link-btn:hover:not(:disabled),
+button.link-btn:active:not(:disabled) {
     background: none;
     box-shadow: none;
     transform: none;
@@ -1644,21 +1734,20 @@ button.link-btn:hover:not(:disabled) {
     max-width: 100%;
     height: auto;
     max-height: 60vh;
-    border-radius: 16px;
+    border-radius: var(--r-print);
     border: 6px solid white;
     background: white;
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+    box-shadow: var(--shadow);
 }
 
 .replay-media #replayVideo {
     width: auto;
     max-width: 100%;
     max-height: 60vh;
-    border-radius: 16px;
     border-width: 6px;
 }
 
-/* ---------- Idle reset banner (result screen) ---------- */
+/* ---------- Idle reset banner (photo pick and result) ---------- */
 .idle-banner {
     position: fixed;
     left: 50%;
@@ -1671,13 +1760,19 @@ button.link-btn:hover:not(:disabled) {
     padding: 10px 10px 10px 24px;
     background: var(--text);
     color: white;
-    border-radius: 99px;
+    border-radius: var(--r-panel);
     font-weight: 700;
     font-size: 16px;
     font-variant-numeric: tabular-nums;
-    box-shadow: 0 20px 40px -12px rgba(0, 0, 0, 0.45);
-    animation: fadeIn 0.3s var(--ease-out);
+    box-shadow: var(--shadow);
+    animation: cueIn 0.3s var(--ease-out); /* keeps the centering transform */
     white-space: nowrap;
+}
+
+/* On photo pick the bottom belongs to LOCK IN */
+#selectionScreen.active ~ .idle-banner {
+    top: 24px;
+    bottom: auto;
 }
 
 .idle-banner .idle-stay {
@@ -1689,7 +1784,12 @@ button.link-btn:hover:not(:disabled) {
     box-shadow: none;
 }
 
-.idle-banner .idle-stay:hover:not(:disabled) {
+.idle-banner .idle-stay:focus-visible {
+    outline-color: white;
+}
+
+.idle-banner .idle-stay:hover:not(:disabled),
+.idle-banner .idle-stay:active:not(:disabled) {
     background: #f0fdf4;
     transform: none;
     box-shadow: none;
