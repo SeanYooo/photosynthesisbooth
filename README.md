@@ -24,7 +24,7 @@ PHOTOSYNTHESIS was made by LOCK IN, my senior high school group, for our entrepr
 - **Moving strips:** the four chosen clips play inside the frame
 - **QR code to phone:** if the guest says yes, the strip and its video are uploaded and a QR code opens both on their phone, with Save Photo and Save Video
 - **Print-size export:** 1600×4800 PNG, plus a Print button that puts two strips on one 4×6 sheet
-- **Made for events:** numbered photo picks, a frame timer that warns before it auto-picks, Space or a Bluetooth clicker to start, and a result screen that resets itself when the guest walks away
+- **Made for events:** numbered photo picks, a frame timer that warns before it auto-picks, Space or a Bluetooth clicker to start, and photo-pick and result screens that reset themselves when the guest walks away
 
 ## How it works
 

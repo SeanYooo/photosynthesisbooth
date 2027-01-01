@@ -4,7 +4,7 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>PHOTOSYNTHESIS | Photo Booth</title>
-        <link rel="stylesheet" href="style.css?v=20261215d" />
+        <link rel="stylesheet" href="style.css?v=20270101c" />
         <meta name="description" content="Browser-based photo booth. Capture a 6-shot burst, pick 4, choose a frame, and download a printable photo strip." />
         <!-- Config (gitignored, with fallback defaults in app.js) -->
         <script src="config.js"></script>
@@ -62,6 +62,8 @@
                     </div>
                     <canvas id="freezeFrame" class="freeze-frame" aria-hidden="true"></canvas>
                     <div id="stageCue" class="stage-cue" role="status" hidden></div>
+                    <!-- Same number as the side ring, near the webcam so guests keep looking up -->
+                    <div id="stageCount" class="stage-count" aria-hidden="true" hidden></div>
                     <div id="curtain" class="curtain" aria-hidden="true">
                         <div class="curtain-half top"></div>
                         <div class="curtain-half bottom"></div>
@@ -82,7 +84,8 @@
                         <div id="boothError" class="error-text" role="alert" hidden></div>
                     </div>
                     <button id="startBtn" disabled>START SESSION</button>
-                    <div class="start-hint">or press <kbd>Space</kbd> / a clicker</div>
+                    <button id="startOverBtn" type="button" class="link-btn" hidden onclick="startNewSession()">START OVER</button>
+                    <div id="startHint" class="start-hint">or press <kbd>Space</kbd> / a clicker</div>
                     <div class="style-picker">
                         <div class="segmented" role="radiogroup" aria-label="Booth style">
                             <button type="button" class="theme-seg" role="radio" data-theme="classic" aria-checked="true">Classic</button>
@@ -114,7 +117,8 @@
             <div class="logo-container logo-small">
                 <img src="assets/booth-logo.png" alt="PHOTOSYNTHESIS logo" width="1600" height="900" loading="lazy" decoding="async" />
             </div>
-            <div class="tagline">Pick 4 Photos · tap them in strip order</div>
+            <h1 class="screen-title">Pick 4 photos</h1>
+            <p class="screen-hint">Tap them in strip order</p>
             <div id="selectionGrid" class="selection-grid"></div>
             <button id="confirmPhotosBtn" disabled>LOCK IN PHOTOS (0/4)</button>
         </div>
@@ -129,10 +133,13 @@
 
         <!-- Frame Selection -->
         <div id="frameSelection" class="screen">
-            <div id="frameTimer" class="sequence-timer">60s</div>
-            <div id="frameTimerHint" class="frame-timer-hint" role="status" hidden></div>
-            <div id="frameGrid" class="frame-grid"></div>
-            <button id="finalizeBtn" class="finalize-btn" disabled onclick="generateFinal()">FINALIZE & PRINT</button>
+            <div class="frame-header">
+                <h1 id="frameTitle" class="screen-title">Pick your frame</h1>
+                <div id="frameTimerHint" class="frame-timer-hint" role="status" hidden></div>
+                <div id="frameTimer" class="sequence-timer" role="timer">60s</div>
+            </div>
+            <div id="frameGrid" class="frame-grid" role="radiogroup" aria-labelledby="frameTitle"></div>
+            <button id="finalizeBtn" class="finalize-btn" disabled onclick="generateFinal()">MAKE MY STRIP</button>
         </div>
 
         <!-- Mobile Replay Screen (shown when ?replay= is in URL) -->
@@ -163,25 +170,13 @@
         <div id="resultScreen" class="screen">
             <div class="result-container" id="finalOutput"></div>
 
-            <!-- Replay: fills in after the still strip is shown -->
-            <div id="replaySection" class="replay-section" hidden>
-                <div class="tagline">Your Moving Photobooth Strip</div>
-                <video id="replayPreview" playsinline muted loop autoplay controls hidden></video>
-                <div id="replayPending" class="replay-pending">
-                    <div class="progress-container progress-small" role="progressbar" aria-label="Compositing replay" aria-valuemin="0" aria-valuemax="100">
-                        <div id="replayProgressBar" class="progress-bar"></div>
-                    </div>
-                    <div id="replayStatus" class="replay-status" role="status">Preparing video...</div>
-                </div>
-            </div>
-
             <!-- Share: ask before anything is uploaded, then show the QR -->
             <div id="sharePanel" class="share-panel" hidden>
                 <div id="uploadConsent" class="upload-consent">
                     <div class="tagline">Get it on your phone?</div>
                     <p id="consentText" class="consent-text">We'll upload your strip so you can scan a QR code and save it. Anyone with the link can view it.</p>
                     <button id="consentYesBtn" type="button" onclick="setUploadConsent(true)">GET QR CODE</button>
-                    <button id="consentNoBtn" type="button" class="secondary" onclick="setUploadConsent(false)">NO THANKS</button>
+                    <button id="consentNoBtn" type="button" class="link-btn" onclick="setUploadConsent(false)">NO THANKS</button>
                 </div>
                 <div id="shareStatus" class="share-status" hidden>
                     <div id="shareStatusText" class="replay-status" role="status"></div>
@@ -200,14 +195,27 @@
                 <button id="downloadStripBtn" type="button" onclick="downloadFinalImage()">DOWNLOAD STRIP</button>
                 <button id="printStripBtn" type="button" class="secondary" onclick="printStrip()">PRINT STRIP</button>
                 <button id="downloadVideoBtn" type="button" class="secondary" hidden onclick="downloadReplayVideo()">SAVE VIDEO</button>
-                <button type="button" class="secondary" onclick="startNewSession()">NEW SESSION</button>
+                <button type="button" class="link-btn new-session" onclick="startNewSession()">NEW SESSION</button>
+            </div>
+
+            <!-- Replay: fills in after the still strip is shown. Last, so that it never
+                 pushes the buttons above it down when it arrives. -->
+            <div id="replaySection" class="replay-section" hidden>
+                <div class="tagline">Your Moving Photobooth Strip</div>
+                <video id="replayPreview" playsinline muted loop autoplay controls hidden></video>
+                <div id="replayPending" class="replay-pending">
+                    <div class="progress-container progress-small" role="progressbar" aria-label="Compositing replay" aria-valuemin="0" aria-valuemax="100">
+                        <div id="replayProgressBar" class="progress-bar"></div>
+                    </div>
+                    <div id="replayStatus" class="replay-status" role="status">Preparing video...</div>
+                </div>
             </div>
         </div>
 
-        <!-- Result screen: shown after a stretch of no activity, then resets -->
+        <!-- Photo pick and result: shown after a stretch of no activity, then resets -->
         <div id="idleBanner" class="idle-banner" role="status" hidden>
             <span id="idleBannerText"></span>
-            <button type="button" class="idle-stay" onclick="resultIdle.poke()">STAY</button>
+            <button type="button" class="idle-stay" onclick="idleReset.poke()">STAY</button>
         </div>
 
         <!-- Print only: two copies of the strip side by side on a 4x6 sheet -->
@@ -219,6 +227,6 @@
 
         <!-- QR Code Library -->
         <script src="vendor/qrcode.min.js"></script>
-        <script src="app.js?v=20261215d"></script>
+        <script src="app.js?v=20270101c"></script>
     </body>
 </html>

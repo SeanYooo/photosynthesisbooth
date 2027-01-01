@@ -53,6 +53,9 @@ const UPLOAD_TIMEOUT_MS = 60000;
 // The clock pauses while an upload is running.
 const RESULT_IDLE_SECONDS = 60;
 const RESULT_RESET_WARNING_SECONDS = 15;
+// Same on the photo-pick screen, with more time: nothing is saved yet there.
+const PICK_IDLE_SECONDS = 120;
+const PICK_RESET_WARNING_SECONDS = 30;
 // Frame picker: tapping a frame tops the timer back up to at least this.
 const FRAME_TAP_MIN_SECONDS = 20;
 const FRAME_TIMER_WARNING_SECONDS = 10;
@@ -541,10 +544,13 @@ function renderFrameTimer() {
     timerEl.innerText = `${frameTimeLeft}s`;
     const urgent = frameTimeLeft <= FRAME_TIMER_WARNING_SECONDS;
     timerEl.classList.toggle("urgent", urgent);
+    // The warning takes the title's place, so nothing moves when it appears
+    document.getElementById("frameTitle").hidden = urgent;
     hintEl.hidden = !urgent;
     if (urgent) {
         const frame = selectedFrame || DEFAULT_FRAME;
-        hintEl.textContent = `Printing with ${frame.name} in ${frameTimeLeft}s. Tap a frame for more time.`;
+        const text = `We'll use ${frame.name}. Tap a frame for more time.`;
+        if (hintEl.textContent !== text) hintEl.textContent = text;
     }
 }
 
@@ -564,6 +570,11 @@ function startFrameSelectionTimer() {
         }
     }, 1000);
 }
+
+// Looking through the frames counts as choosing, the same as tapping one
+["wheel", "touchmove"].forEach((type) => {
+    document.getElementById("frameGrid").addEventListener(type, () => extendFrameTimer(), { passive: true });
+});
 
 /** A guest who is still choosing gets at least FRAME_TAP_MIN_SECONDS more. */
 function extendFrameTimer() {
@@ -730,6 +741,12 @@ function getStripCaption() {
     return clean || VINTAGE_DEFAULT_CAPTION;
 }
 
+/** After a tap or click (not a key press), let go of a booth setting so Space
+ *  and the clicker start the session again instead of acting on that button. */
+function releaseFocus(e) {
+    if (e.detail > 0) e.currentTarget.blur();
+}
+
 function setBoothTheme(theme) {
     boothTheme = theme === "vintage" ? "vintage" : "classic";
     const vintage = boothTheme === "vintage";
@@ -743,7 +760,10 @@ function setBoothTheme(theme) {
 }
 
 document.querySelectorAll(".theme-seg").forEach((b) => {
-    b.addEventListener("click", () => setBoothTheme(b.dataset.theme));
+    b.addEventListener("click", (e) => {
+        setBoothTheme(b.dataset.theme);
+        releaseFocus(e);
+    });
 });
 document.querySelector(".style-picker .segmented").addEventListener("keydown", (e) => {
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
@@ -1055,7 +1075,7 @@ async function beginSetup() {
         ]);
         await video.play().catch(() => {});
         cameraStream.getVideoTracks()[0]?.addEventListener("ended", () => {
-            if (sessionRunning) showBoothError("The camera disconnected. Reconnect it, then tap New Session.");
+            handleCameraLost();
         });
         openStage();
     } catch (err) {
@@ -1064,6 +1084,26 @@ async function beginSetup() {
         showCameraError(describeCameraError(err));
         showScreen("initScreen");
     }
+}
+
+/** The camera was unplugged or revoked on the live stage: stop the burst (the
+ *  shots already taken are kept) and offer the way back. */
+function handleCameraLost() {
+    if (!document.getElementById("booth").classList.contains("active")) return;
+    if (capturedPhotos.length >= PHOTOS_PER_SESSION) return; // burst is done, the camera isn't needed
+    sessionToken++; // the running burst bails out at its next step
+    if (countdownCancel) countdownCancel();
+    if (recordStartTimer) clearTimeout(recordStartTimer);
+    recordStartTimer = null;
+    stopVideoRecording();
+    hideFreezeFrame();
+    sessionRunning = false;
+    const kept = capturedPhotos.length;
+    showCameraError({
+        title: "The camera disconnected",
+        body: `Plug it back in, then tap Try Again.${kept ? ` Your first ${kept === 1 ? "photo is" : `${kept} photos are`} safe.` : ""}`,
+    });
+    showScreen("initScreen");
 }
 
 function isCameraLive() {
@@ -1082,16 +1122,27 @@ function openStage() {
     setStageCue("Center yourself in the frame");
 }
 
+/** An interrupted burst can be resumed or dropped, so the next guests are never
+ *  left with someone else's photos. Takes the place of the Space hint. */
+function offerStartOver(show) {
+    document.getElementById("startOverBtn").hidden = !show;
+    document.getElementById("startHint").hidden = show;
+}
+
 function resetBoothPanel() {
     const timerEl = document.getElementById("timer");
     timerEl.classList.remove("timer-success", "tick");
     timerEl.textContent = String(countdownSeconds);
     setRing(1);
-    document.getElementById("label").textContent = "READY";
-    renderPips(-1);
+    // Shots kept from a burst that the camera interrupted: carry on from there
+    const kept = capturedPhotos.length;
+    document.getElementById("label").textContent = kept ? `PAUSED · ${kept} / ${PHOTOS_PER_SESSION}` : "READY";
+    renderPips(kept || -1);
     showBoothError("");
     const startBtn = document.getElementById("startBtn");
-    startBtn.textContent = "START SESSION";
+    startBtn.textContent = kept ? "RESUME SESSION" : "START SESSION";
+    offerStartOver(kept > 0);
+    setStageCount("");
     document.getElementById("stage").classList.remove("booth-running");
     setQuickControlsDisabled(false);
 }
@@ -1106,6 +1157,13 @@ function setStageCue(text) {
         void cue.offsetWidth;
         cue.style.animation = "";
     }
+}
+
+/** The countdown number on the picture itself. "" hides it. */
+function setStageCount(text) {
+    const el = document.getElementById("stageCount");
+    el.textContent = text;
+    el.hidden = !text;
 }
 
 /** Pips: index < current are done, current is active. -1 = idle. */
@@ -1180,7 +1238,8 @@ function syncQuickControls() {
 }
 
 document.querySelectorAll(".seg").forEach((b) => {
-    b.addEventListener("click", () => {
+    b.addEventListener("click", (e) => {
+        releaseFocus(e);
         countdownSeconds = Number(b.dataset.seconds);
         prefs.set("countdown", countdownSeconds);
         syncQuickControls();
@@ -1197,7 +1256,8 @@ document.querySelector(".quick-controls .segmented").addEventListener("keydown",
     btn.click();
     btn.focus();
 });
-document.getElementById("muteBtn").addEventListener("click", () => {
+document.getElementById("muteBtn").addEventListener("click", (e) => {
+    releaseFocus(e);
     boothAudio.setMuted(!boothAudio.muted);
     syncQuickControls();
     if (!boothAudio.muted) boothAudio.tick(false); // audible confirmation
@@ -1265,7 +1325,7 @@ function hideFreezeFrame() {
 document.getElementById("startBtn").onclick = async function () {
     if (sessionRunning) return;
     if (!isCameraLive()) {
-        showBoothError("The camera isn't running. Tap New Session or reload to reconnect it.");
+        beginSetup(); // reconnect, or explain why not
         return;
     }
     boothAudio.unlock();
@@ -1273,6 +1333,7 @@ document.getElementById("startBtn").onclick = async function () {
     const token = sessionToken;
     this.disabled = true;
     setQuickControlsDisabled(true);
+    offerStartOver(false);
     showBoothError("");
     document.getElementById("stage").classList.add("booth-running");
     const timerEl = document.getElementById("timer");
@@ -1339,6 +1400,7 @@ document.getElementById("startBtn").onclick = async function () {
             hideFreezeFrame();
         }
     } catch (err) {
+        if (token !== sessionToken) return; // an old burst must not touch the current one
         console.error("Burst failed", err);
         if (countdownCancel) countdownCancel();
         if (recordStartTimer) clearTimeout(recordStartTimer);
@@ -1350,8 +1412,9 @@ document.getElementById("startBtn").onclick = async function () {
         timerEl.textContent = String(seconds);
         setRing(1);
         labelEl.textContent = `PAUSED · ${capturedPhotos.length} / ${PHOTOS_PER_SESSION}`;
-        showBoothError("A shot didn't capture. Check the camera, then tap Resume to continue where you left off.");
+        showBoothError("A shot didn't capture. Check the camera, then tap Resume Session to continue where you left off.");
         this.textContent = "RESUME SESSION";
+        offerStartOver(capturedPhotos.length > 0);
         this.disabled = false;
         setQuickControlsDisabled(false);
         document.getElementById("stage").classList.remove("booth-running");
@@ -1409,6 +1472,7 @@ function runCountdown(seconds, timerEl) {
             cancelAnimationFrame(raf);
             clearTimeout(fallback);
             countdownCancel = null;
+            setStageCount("");
             setRing(0, true);
             resolve();
         };
@@ -1421,6 +1485,7 @@ function runCountdown(seconds, timerEl) {
             if (whole !== lastWhole && whole > 0) {
                 lastWhole = whole;
                 timerEl.textContent = String(whole);
+                setStageCount(String(whole));
                 timerEl.classList.remove("tick");
                 void timerEl.offsetWidth; // restart the pulse
                 timerEl.classList.add("tick");
@@ -1436,6 +1501,7 @@ function runCountdown(seconds, timerEl) {
             cancelAnimationFrame(raf);
             clearTimeout(fallback);
             countdownCancel = null;
+            setStageCount("");
         };
         raf = requestAnimationFrame(frame);
     });
@@ -1478,6 +1544,7 @@ function activateOnKey(e) {
 function setupSelection() {
     const grid = document.getElementById("selectionGrid");
     grid.innerHTML = "";
+    grid.classList.remove("full", "nudge");
     capturedPhotos.forEach((photoObj, idx) => {
         const div = document.createElement("div");
         div.className = "photo-choice";
@@ -1495,7 +1562,15 @@ function setupSelection() {
                 selectedPhotoIndices = selectedPhotoIndices.filter((i) => i !== idx);
             } else if (selectedPhotoIndices.length < PHOTOS_TO_KEEP) {
                 selectedPhotoIndices.push(idx);
+            } else {
+                // Strip is full: the four numbers answer, so it's clear why
+                grid.classList.remove("nudge");
+                void grid.offsetWidth; // restart on every tap
+                grid.classList.add("nudge");
+                return;
             }
+            grid.classList.remove("nudge");
+            grid.classList.toggle("full", selectedPhotoIndices.length === PHOTOS_TO_KEEP);
             // Badges show each pick's position in the strip (tap order), and
             // renumber when a pick is removed.
             [...grid.children].forEach((card, cardIdx) => {
@@ -1514,6 +1589,7 @@ function setupSelection() {
         grid.appendChild(div);
     });
     showScreen("selectionScreen");
+    idleReset.start("selectionScreen", PICK_IDLE_SECONDS, PICK_RESET_WARNING_SECONDS);
 }
 
 document.getElementById("confirmPhotosBtn").onclick = async function () {
@@ -1563,7 +1639,7 @@ document.getElementById("confirmPhotosBtn").onclick = async function () {
                 if (entry.isIntersecting) entry.target.classList.add("revealed");
             });
         },
-        { threshold: 0.2 }
+        { threshold: 0 } // the next row peeks in, showing there are more frames
     );
 
     const thumbJobs = [];
@@ -1580,7 +1656,7 @@ document.getElementById("confirmPhotosBtn").onclick = async function () {
         card.appendChild(cnv);
 
         const info = document.createElement("div");
-        info.className = "frame-label-overlay";
+        info.className = "frame-label";
         const nameEl = document.createElement("div");
         nameEl.className = "frame-name";
         nameEl.textContent = frame.name;
@@ -1785,7 +1861,7 @@ async function generateFinal() {
 
         // Show the still immediately; the replay + QR fill in below it.
         showScreen("resultScreen");
-        resultIdle.start();
+        idleReset.start("resultScreen", RESULT_IDLE_SECONDS, RESULT_RESET_WARNING_SECONDS);
         showSharePrompt();
         processReplayStrip(); // intentionally not awaited
 
@@ -1808,10 +1884,10 @@ async function generateFinal() {
         document.getElementById("downloadStripBtn").disabled = true;
         document.getElementById("printStripBtn").disabled = true;
         btn.disabled = false;
-        btn.innerText = "FINALIZE & PRINT";
+        btn.innerText = "MAKE MY STRIP";
         finalizing = false;
         showScreen("resultScreen");
-        resultIdle.start();
+        idleReset.start("resultScreen", RESULT_IDLE_SECONDS, RESULT_RESET_WARNING_SECONDS);
     }
 }
 
@@ -2140,7 +2216,7 @@ async function generateReplayStrip(selectedIndices, frame, token = sessionToken)
         // Update progress (the bar tracks compositing only; upload status is in the share panel)
         if (frameIdx % 6 === 0) {
             const frac = Math.min(1, (performance.now() - startTime) / CLIP_DURATION_MS);
-            setReplayProgress(frac * 100, `Compositing ${Math.round(frac * 100)}%`);
+            setReplayProgress(frac * 100, `Developing your video · ${Math.round(frac * 100)}%`);
         }
 
         // Wait for next frame (sync to 30fps via captureStream)
@@ -2415,7 +2491,7 @@ async function uploadShares() {
     }
     uploading = false;
     replayCloudinaryUrl = uploaded.video?.url || null;
-    resultIdle.poke(); // a full idle window to scan the code
+    idleReset.poke(); // a full idle window to scan the code
 
     const failed = missing().map((it) => it.key);
     const hasQR = showShareQR();
@@ -2469,14 +2545,15 @@ function showShareQR() {
 }
 
 /**
- * Resets the result screen after RESULT_IDLE_SECONDS with no taps or keys, so
- * the next guest never sees (or scans) the last guest's strip. The final
- * RESULT_RESET_WARNING_SECONDS show a banner with a STAY button. The clock
- * holds while an upload is running.
+ * Resets an abandoned result or photo-pick screen after a while with no taps
+ * or keys, so the next guest never sees the last guest's photos. The final
+ * seconds show a banner with a STAY button. The clock holds while an upload is
+ * running, and stops by itself once another screen is shown.
  */
-const resultIdle = (() => {
+const idleReset = (() => {
     let timer = null;
     let idle = 0;
+    let screen, limit, warning;
     const banner = document.getElementById('idleBanner');
     const text = document.getElementById('idleBannerText');
 
@@ -2490,23 +2567,26 @@ const resultIdle = (() => {
         hideBanner();
     }
     function tick() {
-        if (!document.getElementById('resultScreen').classList.contains('active')) return stop();
+        if (!document.getElementById(screen).classList.contains('active')) return stop();
         if (uploading) return;
         idle++;
-        const left = RESULT_IDLE_SECONDS - idle;
+        const left = limit - idle;
         if (left <= 0) {
             stop();
             startNewSession();
             return;
         }
-        if (left <= RESULT_RESET_WARNING_SECONDS) {
+        if (left <= warning) {
             text.textContent = `Starting a new session in ${left}s`;
             banner.hidden = false;
         }
     }
     return {
-        start() {
+        start(screenId, limitSeconds, warningSeconds) {
             stop();
+            screen = screenId;
+            limit = limitSeconds;
+            warning = warningSeconds;
             timer = setInterval(tick, 1000);
         },
         stop,
@@ -2519,9 +2599,9 @@ const resultIdle = (() => {
     };
 })();
 ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((type) => {
-    document.addEventListener(type, () => resultIdle.poke(), { capture: true, passive: true });
+    document.addEventListener(type, () => idleReset.poke(), { capture: true, passive: true });
 });
-window.addEventListener('afterprint', () => resultIdle.poke());
+window.addEventListener('afterprint', () => idleReset.poke());
 
 /**
  * Saves the replay video. Uses the local blob (instant, works offline);
@@ -2592,7 +2672,7 @@ function resetSession() {
     uploaded = { photo: null, video: null };
     sessionRunning = false;
     finalizing = false;
-    resultIdle.stop();
+    idleReset.stop();
 
     // result screen
     document.getElementById('finalOutput').innerHTML = '';
@@ -2623,7 +2703,7 @@ function resetSession() {
     document.getElementById('frameGrid').innerHTML = '';
     const finalizeBtn = document.getElementById('finalizeBtn');
     finalizeBtn.disabled = true;
-    finalizeBtn.textContent = 'FINALIZE & PRINT';
+    finalizeBtn.textContent = 'MAKE MY STRIP';
     document.getElementById('frameTimerHint').hidden = true;
     document.getElementById('progressBar').style.width = '0%';
 
